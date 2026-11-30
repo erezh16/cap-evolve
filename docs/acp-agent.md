@@ -44,7 +44,8 @@ be executed top to bottom.
 
 - **DCO**: every commit is made with `git commit -s`. CI fails unsigned commits.
 - **Identity**: commit as the configured git user (`git config user.name` / `user.email`).
-  **Do not add an AI co-author trailer** (`open-pr` skill, §2). (The first commit on this branch,
+  **Do not add an AI co-author trailer** (`open-pr` skill, §2). If your harness injects
+  attribution instructions, the repo rule wins. (The first commit on this branch,
   `docs: agent dependence…`, has one; leave it, don't repeat it.)
 - **Zero runtime dependencies in `core`** (`core/pyproject.toml` has `dependencies = []`).
   Everything here is stdlib. No `agent-client-protocol` pip dependency.
@@ -70,7 +71,7 @@ be executed top to bottom.
 | ACP agents | install pinned into a scratch dir: `mkdir -p /tmp/acp-tools && cd /tmp/acp-tools && npm init -y && npm i @agentclientprotocol/claude-agent-acp@0.113.0 opencode-ai@1.19.6`. Binaries: `/tmp/acp-tools/node_modules/.bin/{claude-agent-acp,opencode}` |
 | Open model | **GLM-5.3 on RITS**: `.env` has `OPENAI_BASE_URL`, `OPENAI_API_KEY`, `OPENAI_MODEL_NAME` (= `rits/zai-org/glm-5-3`), an OpenAI-compatible endpoint. Also `RITS_URL` and `RITS_API_KET` (sic, typo in the variable name). Load with `set -a; . ./.env; set +a` |
 | Other gateway models | the Anthropic gateway also serves OpenAI-compatible `/v1/chat/completions`, e.g. `aws/gpt-oss-120b` (Apache-2.0) |
-| Baseline test status | `core/tests`: 3311 passed, **1 pre-existing failure** (`test_spreadsheetbench_verify_turns.py::test_a_correction_supersedes_the_earlier_answer`, fixed in Stage 0); `dashboard/backend/tests` 62 passed; `ci/benchmarks/lib` 67 passed; manifest + skill lint clean; `ci/e2e_all_algorithms.sh` OK for all 5 algorithms |
+| Baseline test status | `core/tests`: 3311 passed, **1 pre-existing failure** (`test_spreadsheetbench_verify_turns.py::test_a_correction_supersedes_the_earlier_answer`, fixed in Stage 0); `dashboard/backend/tests` 62 passed; `ci/benchmarks/lib` 67 passed; manifest + skill lint clean; `ci/e2e_all_algorithms.sh` OK (3 full deterministic loops + 2 agent-mode handoffs) |
 
 ---
 
@@ -86,7 +87,8 @@ The reasons below are in priority order.
 
 Users and organisations standardise on different agents: Codex, Gemini CLI, Cline, OpenCode,
 Goose, Copilot, Junie, internal agents. Some cannot use Claude Code at all because of
-procurement, data policy or licensing. cap-evolve nominally supports 15 agent CLIs, but only the
+procurement, data policy or licensing. cap-evolve nominally supports 13 agent CLIs (14 registry
+rows including the offline `mock`), but only the
 `claude-code` row gets cost accounting, per-iteration budgets, stop diagnostics, transcripts and
 parallel fan-out (§3). For everyone else:
 
@@ -178,7 +180,7 @@ are **out of scope**.
 | A4 | **Agent-mode loop** (`orchestration_mode: agent`) | **The agent is the optimizer**: edits candidates, runs evals through cap-evolve's primitives, gates on val, seals | `cap-evolve run` does check + baseline and prints a handoff; the **same conversation** continues the loop from `agent-optimize/SKILL.md` | [core/cap_evolve/cli.py:1015-1048](../core/cap_evolve/cli.py#L1015-L1048), [skills/algorithms/agent-optimize/SKILL.md](../skills/algorithms/agent-optimize/SKILL.md) |
 | B | **Per-iteration optimizer** (deterministic mode) for `hill-climb`, `gepa`, `skillopt`, `evograph` | Proposes one candidate by editing a candidate copy in place, guided by `INSTRUCTIONS.md`, staged skills, traces and the ledger/journal; may write **code** (composite tools, scripts, MCP tools) | `cli.py` builds `run-optimizer --name <optimizer_skill> --json --workdir {workdir} --prompt {prompt}`; `harness.optimizer_from_command` runs it per iteration; run-optimizer runs the registry row's `command_template` | [core/cap_evolve/cli.py:786-820](../core/cap_evolve/cli.py#L786-L820), [core/cap_evolve/harness.py `optimizer_from_command`](../core/cap_evolve/harness.py), [skills/optimizers/run-optimizer/scripts/run.py](../skills/optimizers/run-optimizer/scripts/run.py), [skills/optimizers/registry.yaml](../skills/optimizers/registry.yaml) |
 | C | **Headless agent-mode host** (`cap-evolve run --agent-driver <row>`) | Same as A4, unattended (CI): **one long agent session** runs the whole agent-optimize search, the evals and the gate | `host.py` renders a briefing, calls run-optimizer with the chosen row, keeps a heartbeat, retries transient `api_error`s, classifies the stop, and seals if the agent did not | [host.py](../skills/algorithms/agent-optimize/scripts/host.py), [watchdog.py](../skills/algorithms/agent-optimize/scripts/watchdog.py), [meter.py](../skills/algorithms/agent-optimize/scripts/meter.py) |
-| D | **AO-2 conductor** (`ao_engine: conductor`) | Code runs the loop; the agent gets bounded one-shot jobs: *propose* (edit a fresh copy of the parent) and *merge-resolve* | `conductor_backend.py` launches `run-optimizer --name <optimizer>` jobs with `--budget`/`--usd-budget`/`--transcript` | [conductor.py](../skills/algorithms/agent-optimize/scripts/conductor.py), [conductor_backend.py:127](../skills/algorithms/agent-optimize/scripts/conductor_backend.py#L127), [conductor_backend.py:303](../skills/algorithms/agent-optimize/scripts/conductor_backend.py#L303) |
+| D | **AO-2 conductor** (`ao_engine: conductor`) | Code runs the loop; the agent gets bounded one-shot jobs: *propose* (edit a fresh copy of the parent) and *merge-resolve* | `conductor_backend.py` launches `run-optimizer --name <optimizer>` jobs with `--budget`/`--usd-budget`/`--transcript` (the optimizer name defaults to the spec's `optimizer_skill`, else `mock`, in the backend constructor) | [conductor.py](../skills/algorithms/agent-optimize/scripts/conductor.py), [conductor_backend.py:303](../skills/algorithms/agent-optimize/scripts/conductor_backend.py#L303) |
 | E | Minor: skill-package trigger eval | A judge decides whether a skill description fires | any shell command via `--judge-cmd` (stdin prompt, stdout answer); not agent-specific | [trigger_eval.py:75](../skills/capabilities/skill-package/scripts/trigger_eval.py#L75) |
 
 **Key structural fact:** B, C and D all go through **one runner**,
@@ -242,7 +244,7 @@ imports no LLM client for optimisation.
 
 ### 3.3 Features only the `claude-code` row has
 
-The registry ([registry.yaml](../skills/optimizers/registry.yaml)) has 15 rows: `mock`,
+The registry ([registry.yaml](../skills/optimizers/registry.yaml)) has 14 rows: `mock`,
 `generic`, `claude-code`, `codex`, `gemini-cli`, `opencode`, `openclaw`, `ibm-bob`, `cursor`,
 `droid`, `copilot`, `kimi`, `pi`, `antigravity`. Each row is a shell `command_template` plus
 optional flags. Only `claude-code` has all of these:
@@ -346,8 +348,9 @@ shell, report". Results:
 1. **Cost is not universal.** Use `usage_update.cost` when present, otherwise price the tokens.
    Self-hosted or RITS models need an explicit price (possibly 0) to make `max_optimizer_usd`
    meaningful.
-2. **A cancelled turn's response carries no usage.** The client must keep its own running totals
-   from `usage_update` and earlier responses.
+2. **A cancelled turn's response carries no usage.** If the agent streams `usage_update.cost`, the
+   last value before the cancel is the true cost. If it does not (opencode), a cancelled turn's
+   spend is **unknown** and must be reported as such, never as 0 (D4).
 3. **Agents in their default unattended modes do not ask permission.** The permission policy is a
    guard for agents and modes that do ask. It must not be presented as a guarantee.
 4. **Model ids differ per agent** (aliases vs `provider/model`), so model selection needs a
@@ -392,6 +395,13 @@ class AcpSession:
     def close(self, grace=5.0)                      # close stdin, terminate, then kill
 ```
 
+Failure surface: `start`/`new_session`/`set_option` use a 60 s per-request timeout. **`prompt`
+has no default timeout.** A host-mode turn legitimately runs for hours; only the caller's
+`timeout=` (D5) bounds it. `prompt` returns a `TurnResult` for every outcome where the agent
+answered, including JSON-RPC errors. It raises `AcpAgentExited` only when the process died.
+run-optimizer catches that and maps it to `agent_error` (D3); it never lets it escape as a
+traceback.
+
 **D2. ACP is a transport behind run-optimizer, selected per registry row.**
 A row with `transport: acp` is run by the ACP client. Rows without it (the default `cli`) keep
 their current behaviour **byte-for-byte**. run-optimizer's stdout contract is unchanged, so
@@ -409,10 +419,14 @@ dashboard need no change to consume ACP results:
 ```
 
 `stdout_tail` holds the agent's concatenated final `agent_message_chunk` text (last 800 chars).
-`returncode` is 0 for a turn that ended normally (any `stopReason`, including budget
-cancellations, which mirrors `claude --max-turns` exiting 0). It is 1 for a JSON-RPC error on
-`session/prompt` or an agent crash. It is 2 for setup errors (agent binary missing, `initialize`
-failed, no model match), matching run-optimizer's existing exit-2 cases.
+`returncode` is 0 for a turn that ended with any `stopReason`, **including our own budget
+cancellations**. This is a deliberate choice, not a mirror of the Claude CLI: the CLI exits
+non-zero on `--max-budget-usd`, and `harness.optimizer_from_command` then raises and treats the
+step as failed while still booking its cost. Exiting 0 instead lets the loop evaluate whatever
+partial edit the agent made, which is what a turn cap is for. The `stop` block still says the
+iteration was cut short. It is 1 for a JSON-RPC error on `session/prompt` or an agent crash. It
+is 2 for setup errors (agent binary missing, `initialize` failed, no model match), matching
+run-optimizer's existing exit-2 cases.
 
 New registry keys (all scalar strings, as the stdlib YAML reader requires):
 
@@ -421,10 +435,12 @@ New registry keys (all scalar strings, as the stdlib YAML reader requires):
 | `transport` | `acp` (absent = `cli`) |
 | `acp_command` | argv string to launch the agent over stdio; `${VAR}` expanded; `{model}` allowed |
 | `acp_mode` | value for the `mode` config option (or `session/set_mode`), e.g. `bypassPermissions`, `build`; empty = leave the agent's default |
-| `acp_session_meta` | optional JSON object string passed as `_meta` on `session/new`; `{budget}`/`{usd}` placeholders rendered (used for `claudeCode.options.maxTurns`) |
-| `acp_model_env` | optional env var to set to the model instead of / in addition to the config option (e.g. `ANTHROPIC_MODEL`) |
+| `acp_session_meta` | optional JSON object passed as `_meta` on `session/new`. **It must be single-quoted in the YAML**: the stdlib reader turns an unquoted `{…}` into a nested map (verified: `{"maxTurns":{budget}}` parses as `{'maxTurns': {'budget': None}}`). Placeholders are **quoted JSON strings**: `'{"claudeCode":{"options":{"maxTurns":"{budget}"}}}'`. Rendering: `json.loads` the string, walk it, and replace a leaf exactly equal to `"{budget}"` with `int(budget)` or `"{usd}"` with `float(usd)`. When the matching flag was not given, delete that key, then any parent object left empty. A test loads the real registry and asserts every `acp_session_meta` is a `str` that parses |
+| `acp_model_env` | optional env var set to the `--model` value **before the agent is spawned** (e.g. `ANTHROPIC_MODEL`); see D8 |
+| `background_tasks` | `"true"` for agents whose shell tool can background a command and report later (Claude Code: `run_in_background`); controls host.py's background-concurrency paragraph (Stage 5). Separate from `parallel`, which means subagent fan-out |
 | `acp_client_fs`, `acp_client_terminal` | `"true"` to advertise these client capabilities (Stage 4) |
 | `acp_price_in`, `acp_price_out` | optional USD per million tokens for D4 pricing when the agent reports no cost |
+| `acp_turn_factor` | tool calls allowed per budgeted turn when the budget is not passed natively (D5); default `"2"` |
 | existing `env_keys`, `install_url`, `auth_notes`, `skills_dir`, `instructions_file`, `parallel`, `offline` | same meaning as today |
 
 **D3. Stop normalisation.**
@@ -446,29 +462,59 @@ voluntary, finished, retryable) works unchanged:
 `num_turns` = number of distinct tool calls (D5). `api_error` is the value host.py's
 `_RETRYABLE_TERMINAL_REASONS` already retries.
 
+Precedence when an agent ignores `session/cancel` and is killed after the grace period: the
+subtype still comes from **why we cancelled** (`error_max_turns` / `error_max_budget_usd` /
+`error_timeout`), with `is_error: false` and `terminal_reason: "cancel_ignored"`. A kill we
+caused is not an agent crash and must not trigger the `api_error` retry.
+
+host.py's stop classification (`incomplete` diagnosis) recognises `max_turns` and
+`end_turn`/`success` text only. `error_max_budget_usd` and `error_timeout` would fall through
+to its generic "did not finish" advice, so Stage 5 adds a branch for them.
+
 **D4. Cost, in order of preference.**
 1. The last `usage_update.cost` with `currency == "USD"` (cumulative for the session per the ACP
    spec, including subagents) → `source: acp_usage_update`.
-2. Otherwise, tokens from the last non-zero prompt-response `usage`, priced with
-   `cap_evolve.pricing.token_cost(model, in, out)`. Price overrides, in precedence order: spec
-   keys `optimizer_price_in`/`optimizer_price_out` (passed by `cli.py` as run-optimizer
-   `--price-in/--price-out`), then row `acp_price_in/out`, then the pricing table →
-   `source: priced_tokens`. Cached-read tokens are charged at 10% of the input price, the same
-   weight `meter.py` uses. Document that this is an estimate.
-3. Otherwise `total_cost_usd: null` with `source: none` and a **note that `max_optimizer_usd` is
-   inert for this optimizer**. Also print a one-line `warning:` to stderr once per run-optimizer
-   invocation.
-   A zero price (e.g. RITS) is a legitimate configured value and yields `0.0`, not `null`.
-`tokens` = `totalTokens` (else input + output + cached). If a turn was cancelled and its
-response reported zeros, keep the totals accumulated before the cancel.
+2. Otherwise, the tokens from the prompt-response `usage` are priced → `source: priced_tokens`
+   (an estimate; say so in `cost.note`). Two code paths:
+   - **An explicit price exists**: run-optimizer `--price-in/--price-out` (from the spec keys
+     `optimizer_price_in/out`) wins over the row's `acp_price_in/out`. Compute it directly:
+     `(input·p_in + cachedRead·0.1·p_in + cachedWrite·1.25·p_in + output·p_out) / 1e6`. These are
+     the same cache weights as `pricing.token_cost` and `meter.py`. A price of `0` is a valid
+     configured value and yields `0.0`.
+   - **No explicit price**: `pricing.token_cost(model, input, output, cache_read, cache_write)`
+     (`core/cap_evolve/pricing.py`). It returns `None` for an unknown model, which falls through
+     to 3.
+3. Otherwise `total_cost_usd: null`, `source: none`, and a **note that `max_optimizer_usd` is
+   inert for this optimizer**, plus one `warning:` line on stderr per invocation.
+
+`tokens` = `totalTokens`, else input + output + cachedRead + cachedWrite.
+
+**A cancelled turn.** Agents report zero usage in the cancelled response (§5). With source 1,
+the last `usage_update.cost` seen before the cancel is the cost (correct; it is cumulative).
+With source 2 there is no running figure, so report `total_cost_usd: null`, `tokens: null`,
+`source: none` and the note "turn cancelled before the agent reported usage". **Never report
+0.0 for tokens that were spent but not reported.** A known-zero price does not change this: the
+cost is then 0.0 regardless of tokens, so report `0.0` with `source: priced_tokens` and
+`tokens: null`.
 
 **D5. Client-side budgets.**
-- `--budget N` (turns) → cancel when the number of distinct `tool_call` ids exceeds N. ACP has no
-  "turn" counter. Tool calls are the closest observable unit, and they are what drives cost. For
-  rows with `acp_session_meta`, `{budget}` is also passed natively (claude adapter:
-  `{"claudeCode":{"options":{"maxTurns":{budget}}}}`).
-- `--usd-budget X` → cancel when the D4 running cost (1 or 2) reaches X. When no cost source
-  exists, the cap is inert: log a warning, do not pretend.
+- `--budget N` (turns). ACP has no turn counter; the observable unit is a tool call. Claude's
+  `--max-turns` counts assistant turns, and one turn may issue several tool calls, so **a
+  tool-call cap is stricter than a turn cap**. Rule:
+  - if the row passes the budget natively through `acp_session_meta` (`acp-claude`:
+    `maxTurns`), the agent enforces N turns exactly. The client applies only a backstop:
+    cancel after `5·N` tool calls;
+  - otherwise the client cancels when the number of distinct `tool_call` ids exceeds
+    `N · acp_turn_factor`. `acp_turn_factor` is a row key, default `"2"`; tune it in Stage 7
+    so an ACP row does about as much work per iteration as the CLI row at the same
+    `optimizer_max_turns`.
+  Record the effective cap in `acp.tool_call_cap`. This is a parity-relevant semantic change;
+  Stage 7 measures it.
+- `--usd-budget X` → cancel when the running cost reaches X. **Only source 1
+  (`usage_update.cost`) gives a running cost.** For agents without it, a mid-turn USD cap is
+  impossible: log one warning saying the per-iteration $ cap is inert for this row, and rely on
+  the cumulative `max_optimizer_usd`, which the harness checks between iterations using the
+  priced cost.
 - `--timeout S` (new run-optimizer flag; host.py already has `--timeout`) → cancel at S seconds.
 - After `session/cancel`, wait `ACP_CANCEL_GRACE` (default 30 s) for the prompt response, then
   terminate and kill the process. Budget cancellation is soft: an in-flight model call may
@@ -483,6 +529,16 @@ Every `session/request_permission` is decided by `cap_evolve.acp_client.default_
 - **Reject** execute-kind requests whose command matches host.py's `_DETACH_COMMAND_PATTERNS`
   (`tail -f`, `nohup`, `disown`, `setsid`).
 - **Allow** everything else (`allow_once`).
+Where the policy learns the run context: run-optimizer gets a new optional `--run-dir` flag, and
+otherwise reads `CAPEVOLVE_RUN_DIR`. `cli.py` exports `CAPEVOLVE_RUN_DIR=<abs run_dir>` into
+`os.environ` right after baseline returns the run dir, before it launches the algorithm or the
+conductor. That is the same pattern it already uses for `CAPEVOLVE_HELPERS`, and every
+optimizer subprocess inherits it through `harness.optimizer_from_command`'s env copy. host.py
+sets it in `_agent_env`. With neither, the policy falls back to `_hooklib.find_run_dir`'s walk
+up from the workdir; when no run dir is found, only the workdir-containment and detach rules
+apply. The project dir comes from the run dir (`_hooklib.project_dir_for`). Nothing in the repo
+sets `CAPEVOLVE_RUN_DIR` today (`_hooklib.py` says so), so this is new.
+
 Every decision is recorded in `TurnResult.permission_requests`, surfaced as `stop.permission_denials`
 for denials (host.py already reports those), and logged in the transcript. Because agents in
 unattended modes may never ask (§5), the real guarantees stay in core (sealed split, val-only gate).
@@ -496,21 +552,41 @@ That replaces `BASH_MAX_TIMEOUT_MS` for agents that delegate terminals. Both are
 until a real agent is shown to use them (Stage 4 verifies).
 
 **D8. Model selection.**
-With `--model M`, after `session/new`, find the config option with `category == "model"` (or
-`id == "model"`). Pick the option value, in order:
-1. exact `value == M`;
-2. `value` ends with `/M` (e.g. opencode's `provider/M`);
-3. `M` appears in the option's `name` or `description` (claude adapter: "Custom Opus model
-   (aws/claude-opus-5-5…)");
-4. if the row has `acp_model_env`, set that env var to M before spawning and accept the agent's
-   current value.
-If none applies, **fail with exit 2** and list the available values. Silently running another
-model would invalidate the run. The selected value is reported in `acp.model`.
+Two mechanisms, applied in this order:
+- **Before spawn:** if `--model M` is given and the row has `acp_model_env`, set that env var to
+  M in the agent's environment.
+- **After `session/new`:** find the config option with `category == "model"` (or
+  `id == "model"`). Pick the option value, in order:
+  1. exact `value == M`;
+  2. `value` ends with `/M` (e.g. opencode's `provider/M`);
+  3. `M` appears in the option's `name` or `description`. The claude adapter lists aliases whose
+     description carries the gateway id, e.g. value `sonnet`, description "Custom Sonnet model
+     (aws/claude-sonnet-5-5)", so `--model aws/claude-sonnet-5-5` selects `sonnet`.
+
+  If a value matched, set it with `session/set_config_option`.
+
+Outcome:
+- a config value matched → success, `acp.model = <value>`, `acp.model_source = "config_option"`;
+- no match, but `acp_model_env` was set → success, `acp.model = M`, `acp.model_source = "env"`
+  (the agent is trusted to honour its own env var);
+- no match and no env var, or the agent exposes no model option and has no env var → **exit 2**
+  listing the available values.
+
+Silently running another model would invalidate the run. Specs that use bare ids like
+`claude-opus-4-8` must use an id that one of these rules matches; the error message lists the
+choices.
 
 **D9. Transcript.**
 `--transcript PATH` writes every JSON-RPC message in both directions as JSONL (`{"dir": "in"|"out",
-"t": <epoch>, ...message}`), redacted with the same `_redact`, streamed line by line. The final
-line is a synthesised result object:
+"t": <epoch>, ...message}`), redacted with the same `_redact`, **flushed after every line**
+(meter.py reads it while the session is live). Right after `session/new` succeeds, write a
+synthesised init line, which is what `meter._session_id` scans for:
+
+```json
+{"type": "system", "subtype": "init", "session_id": "<sessionId>", "acp": true, "agent": {"name": "...", "version": "..."}, "t": 0}
+```
+
+The final line is a synthesised result object:
 
 ```json
 {"type": "result", "subtype": "...", "stop_reason": "...", "is_error": false, "num_turns": 7,
@@ -520,18 +596,32 @@ line is a synthesised result object:
 
 That keeps existing transcript readers working: `parse_cost` and `_stop_info` read the result
 object, host.py finds `session_id`, and `_mass_kill_events` simply finds no Claude task events.
-`meter.py` gains an ACP branch that sums `usage_update`/prompt usage per checkpoint (Stage 5).
+`meter.py` gains an ACP branch (Stage 5), selected when the init line has `"acp": true`. It
+derives per-checkpoint USD from the **deltas of `usage_update.cost.amount`** between checkpoint
+times. Tokens come only from prompt-response `usage` (available after a turn ends). **Never use
+`usage_update.used` as a token count**: it is context-window occupancy, not billed tokens.
 
 **D10. Registry rows shipped.**
 - `acp-mock`: offline, a shipped ACP agent `_mock_acp_agent.py` that applies `mock_script.json`
   edits through the same `_mock_apply.apply_edits`. It emits tool calls, `usage_update` with cost,
   and optional permission and terminal requests, all driven by its script. It is the zero-API test
   vehicle.
+  Row: `acp_command: "python3 {self_dir}/_mock_acp_agent.py"`, `offline: "true"`. This mirrors
+  the `mock` row exactly: `build_command` substitutes `{self_dir}`, `python3` is whatever is on
+  PATH, and `offline: "true"` skips the `shutil.which` check. Do not introduce `sys.executable`
+  rewriting. **On the ACP path, `offline` means only "skip the binary check".** The CLI path
+  also uses `offline` to suppress `json_flag`/`budget_flag`/`usd_budget_flag`; the ACP path must
+  still apply every budget, price and policy to `acp-mock`, or the Stage 3/4 tests prove
+  nothing.
 - `acp-generic`: `acp_command: "${CAPEVOLVE_ACP_AGENT_CMD}"`, for any ACP agent.
-- `acp-claude`: `npx -y @agentclientprotocol/claude-agent-acp@<pinned>` (or `claude-agent-acp`
-  on PATH), `acp_mode: bypassPermissions`, `skills_dir: .claude/skills`,
-  `instructions_file: CLAUDE.md`, `parallel: "true"`,
-  `acp_session_meta: {"claudeCode":{"options":{"maxTurns":{budget}}}}`.
+- `acp-claude`: `acp_command: "claude-agent-acp"`. It must be on PATH, installed pinned by
+  `npm i @agentclientprotocol/claude-agent-acp@0.113.0` (§7.3) and in CI (Stage 6). Not `npx`,
+  which needs the network at run time and defeats the `shutil.which` check. Other keys:
+  `acp_mode: bypassPermissions`, `acp_model_env: ANTHROPIC_MODEL`, `skills_dir: .claude/skills`,
+  `instructions_file: CLAUDE.md`, `background_tasks: "true"`,
+  `acp_session_meta: '{"claudeCode":{"options":{"maxTurns":"{budget}"}}}'`. **`parallel` stays
+  unset** until Stage 5 verifies subagents over ACP; the registry says to set it only for a
+  verified agent.
 - `acp-opencode`: `opencode acp`, `acp_mode: build`, `skills_dir: .opencode/skills`,
   `instructions_file: AGENTS.md`, configured with `OPENCODE_CONFIG` (§7.3).
 - `acp-codex` (`@zed-industries/codex-acp`), `acp-gemini` (`gemini --experimental-acp`): shipped
@@ -545,8 +635,10 @@ skills easier to install for non-Claude hosts and documents the limits (Stage 8)
 host-agnostic honesty proxy (an ACP proxy between any editor and any agent) is future work (§9).
 
 **D12. Defaults.**
-- `host.py --agent` and `cap-evolve run --agent-driver` default to `$CAPEVOLVE_AGENT`, else spec
-  `agent_driver`, else `claude-code` (unchanged until Stage 7).
+- `host.py --agent` defaults to `$CAPEVOLVE_AGENT`, else `claude-code` (unchanged until Stage 7).
+  **`cap-evolve run --agent-driver` stays explicit and opt-in** (`cli.py` defaults it to `None`
+  on purpose: without it agent mode hands off to the conversation). Defaulting it would silently
+  make every agent-mode run headless. No new spec key is added for this.
 - CI gains an `optimizer` workflow input (default `claude-code` until Stage 7).
 - **Flipping the CI default to an ACP row is a user decision** taken in Stage 7 after the parity
   A/B, because it changes the comparability of published numbers. Ask the user before flipping.
@@ -562,11 +654,11 @@ cd <worktree>; export PATH="$PWD/.venv/bin:$PATH"
 python -m pytest core/tests -q -p no:cacheprovider -n 8          # all must pass (CI runs it serially; -n is a local speed-up)
 python -m pytest dashboard/backend/tests -q -p no:cacheprovider
 python -m pytest ci/benchmarks/lib -q -p no:cacheprovider
-python skills/_registry/build_manifest.py skills && git diff --exit-code -- skills/_registry   # manifest must be committed if it changed
+python skills/_registry/build_manifest.py skills   # if this leaves skills/_registry modified, `git add` it as part of the stage commit
 python skills/_registry/lint_skills.py skills
 python skills/optimizers/run-optimizer/scripts/check.py
 python -m compileall -q core skills
-PYTHON=$PWD/.venv/bin/python bash ci/e2e_all_algorithms.sh /tmp/e2e-$(date +%s)      # zero-API end to end, all 5 algorithms
+PYTHON=$PWD/.venv/bin/python bash ci/e2e_all_algorithms.sh /tmp/e2e-$(date +%s)      # zero-API: 3 full deterministic loops + 2 agent-mode handoffs
 ```
 
 Plus each stage's own new tests and its listed end-to-end runs. If a stage changes nothing under
@@ -577,13 +669,28 @@ Plus each stage's own new tests and its listed end-to-end runs. If a stage chang
 | Layer | Where | Runs in CI | Cost |
 |---|---|---|---|
 | Unit | `core/tests/test_acp_*.py`, run against `acp-mock` and in-process fakes | yes | 0 |
-| Zero-API end to end | `ci/e2e_all_algorithms.sh` with `CAPEVOLVE_E2E_OPTIMIZER=acp-mock` (added in Stage 2), plus `core/tests/test_acp_e2e_mock.py` driving `cap-evolve run` on toy-calc | yes | 0 |
+| Zero-API end to end | `ci/e2e_all_algorithms.sh` with `CAPEVOLVE_E2E_OPTIMIZER=acp-mock` (added in Stage 2). Note: it runs the **3 deterministic algorithms** (hill-climb, gepa, skillopt) through the optimizer; the 2 agent-mode ones (evograph, agent-optimize) only check the handoff, so they exercise no optimizer. Plus `core/tests/test_acp_e2e_mock.py` driving `cap-evolve run` on toy-calc, and (Stage 5) a zero-API `--agent-driver acp-mock` host run | yes | 0 |
 | Real-agent end to end | `core/tests/test_acp_real_e2e.py`, skipped unless `CAPEVOLVE_REAL_ACP=1` and the agent binary is present; parameterised over `acp-claude` and `acp-opencode` (GLM-5.3) | no (opt-in, run locally each stage that lists it) | cents (Claude gateway); 0 (RITS) |
 | CI real runs | `Integration tests` / `Benchmarks` workflows with the new `optimizer` input | dispatch, only with the user's OK (it spends gateway budget and needs repo secrets) | dollars |
 
 Real-agent tests use the **toy-calc** project (`benchmarks/toy/examples/calc`). Its scorer is
 offline (a candidate scores 1.0 only if `prompt.txt` contains `[CALC]`), so the only spend is
-the optimizer's. Assert the plumbing, **not** that the optimizer finds the fix: the loop ran;
+the optimizer's.
+
+**Project recipe** (put it in a shared pytest fixture, `core/tests/_toy_project.py`, used by
+both the mock and real e2e tests). Mirror `benchmarks/toy/examples/calc/run.sh` in a `tmp_path`:
+1. copy `adapter.py` → `.capevolve/project/adapters/`;
+2. copy `capability/` → `seed_capability/`;
+3. copy `benchmarks/_scaffold/project/capevolve.yaml` and `benchmarks/_scaffold/project/optimizer/`
+   into `.capevolve/project/`;
+4. rewrite flat keys with a regex like `e2e_all_algorithms.sh`'s `setkey`: `algorithm_skill`,
+   `orchestration_mode`, `optimizer_skill`, `optimizer_model`, `max_iterations`, `num_trials`,
+   `optimizer_max_turns`, `optimizer_price_in/out`. All are flat scalars; never write inline
+   maps, the rewriter can't;
+5. set env `CAPEVOLVE_CORE`, `PYTHONPATH=core`, `CAPEVOLVE_SKILLS_DIR`, `CAPEVOLVE_TOY_DATA`, and
+   for mock rows `CAPEVOLVE_MOCK_SCRIPT`;
+6. run `python -m cap_evolve.cli run --spec … --project … --run-ts e2e`;
+7. read `run_e2e/` (`final.json`, `events.jsonl`, `state.json`, `work/`). Assert the plumbing, **not** that the optimizer finds the fix: the loop ran;
 the candidate dir was edited or the step was explicitly empty; the `cost` block has a `source`;
 `stop.subtype` is set; the transcript exists and ends with the result line; the run sealed.
 Record whether it improved as information only.
@@ -661,8 +768,16 @@ Every stage follows this sequence:
    same-size rewrite within one tick is missed. Fix: include a content digest, e.g.
    `(st.st_mtime_ns, st.st_size, hashlib.sha1(path.read_bytes()).hexdigest())`. The graded file
    is one workbook, so hashing is cheap. Keep the `None`-on-missing behaviour.
-3. Add a regression test that writes two same-size different-content files with an identical
-   forced mtime (`os.utime(path, ns=(t, t))`) and asserts the stamps differ.
+3. Extend the existing `_artifact_stamp` tests in the same file (the one near line 101): add a case
+   that writes two same-size, different-content files with an identical forced mtime
+   (`os.utime(path, ns=(t, t))`) and asserts the stamps differ.
+4. Tier: unit only. The change is a pure function, and no real run's behaviour changes except
+   that it now catches the missed rewrite. Say this in the commit body (the `testing` skill asks
+   for tier 2 on adapter changes "when plausible"; argue why it is not).
+
+This fix is unrelated to ACP. Keep it as its own commit, and at Stage 9 **offer the user** a
+separate small PR for it (cherry-pick onto a branch off `upstream/main`) rather than bundling
+it.
 
 **Done when.** The stage gate is fully green.
 
@@ -679,8 +794,8 @@ Every stage follows this sequence:
   - **Threads.** A reader thread for stdout and a drainer thread for stderr, keeping the last
     64 KiB for `stderr_tail`. The two-pipe deadlock note in run-optimizer's `_run_and_stream`
     applies.
-  - **Correlation.** Integer ids, one `threading.Event` per pending request, and a per-request
-    timeout.
+  - **Correlation.** Integer ids, one `threading.Event` per pending request. Timeouts follow D1:
+    60 s for the handshake and option calls, **none by default for `session/prompt`**.
   - **Agent→client requests.** `session/request_permission` (policy hook; default
     allow-once, D6 comes in Stage 4). `fs/*` and `terminal/*` (error `-32601` unless enabled;
     Stage 4). Everything else gets error `-32601` (this covers the claude adapter's
@@ -771,10 +886,16 @@ contract unchanged.
 - `skills/optimizers/registry.yaml`: add `acp-mock` (`offline: "true"`,
   `acp_command: "python3 {self_dir}/_mock_acp_agent.py"`), `acp-generic`, `acp-claude`,
   `acp-opencode`, `acp-codex`, `acp-gemini` (D10). Document the new keys in the header comment.
-  Note: `{self_dir}` must be expanded in `acp_command` as it is in `command_template`. Use
-  `sys.executable` for the mock rather than `python3`, so the venv is used. Replace the literal
-  at runtime when the command starts with `python3 {self_dir}`, the same way the mock row
-  effectively runs today; check how `command_template` handles it and mirror it.
+  Expand `acp_command` with the same `build_command` function as `command_template` (`${VAR}`,
+  `{self_dir}`, `{model}` drop rule), so the mock row behaves exactly like `mock`.
+- **Advertised counts**: the registry grows from 14 to 20 rows. `core/tests/test_advertised_counts.py`
+  checks the count against `docs/ARCHITECTURE.md` ("N optimizer backends", "registry.yaml (N
+  backends") and `site/index.html` / `site/architecture.html`. Update those texts in this stage,
+  or that test fails.
+- `cli.py` doctor (the binary check in `_doctor_checks` takes `argv0` from `command_template`) and
+  `check.py`'s CLI-present report: for rows with `transport: acp`, take the first token of the
+  expanded `acp_command`. Otherwise a missing ACP agent binary reports "ok (in-process)". The
+  `initialize` handshake probe comes in Stage 5.
 - `skills/optimizers/run-optimizer/references/acp.md` (protocol notes, D3/D4 tables, the
   real-agent caveats from §5) and `references/acp-claude.md`, `acp-opencode.md`, `acp-codex.md`,
   `acp-gemini.md`, `acp-generic.md`, `acp-mock.md`. `harness` copies `references/<row>.md` into
@@ -788,8 +909,11 @@ contract unchanged.
   `optimizer_skill` in the scaffolded spec (the script's `setkey` helper already does flat-key
   rewrites). **No workflow runs this script today** (checked 2026-11-30), so add two steps to
   the `test-python` job in `.github/workflows/ci.yml` after the core pytest step:
-  `bash ci/e2e_all_algorithms.sh` and `CAPEVOLVE_E2E_OPTIMIZER=acp-mock bash ci/e2e_all_algorithms.sh`.
-  Both are zero-API and take about a minute.
+  `PYTHON=python bash ci/e2e_all_algorithms.sh` and
+  `PYTHON=python CAPEVOLVE_E2E_OPTIMIZER=acp-mock bash ci/e2e_all_algorithms.sh`. That job uses
+  `actions/setup-python` (3.11) plus `pip install -e ./core[dev]`, so `python` is the right
+  interpreter; the script otherwise falls back to `$REPO/.venv/bin/python`, then `python3`.
+  Both runs are zero-API; time them locally and note the duration in the commit body.
 
 **Tests.**
 - `core/tests/test_acp_run_optimizer.py`:
@@ -813,16 +937,28 @@ contract unchanged.
 - Update `core/tests/test_optimizer_transcript.py` and the registry-shape tests if they assume
   every row has a `command_template`. Run
   `grep -rn "command_template" core/tests skills/*/*/scripts core/cap_evolve` and handle ACP rows
-  everywhere that reads it (`check.py`'s CLI-present report, `cli.py` doctor's binary check near
-  `_doctor_checks`, `host.py._known_agents` is fine).
+  everywhere that reads it (`host.py._known_agents` is fine as is).
+- A registry test: every `transport: acp` row has an `acp_command`, and every `acp_session_meta`
+  is a `str` that `json.loads` accepts after placeholder rendering (D2).
+- A doctor test: an ACP row whose binary is missing reports `fail` with the install fix.
 
 **End to end.**
-1. Zero-API: `CAPEVOLVE_E2E_OPTIMIZER=acp-mock bash ci/e2e_all_algorithms.sh` passes for all 5
-   algorithms, and `test_reward` equals the `mock` run's.
-2. Real (`core/tests/test_acp_real_e2e.py`, new, opt-in): hill-climb on toy-calc,
-   `max_iterations: 2`, `num_trials: 1`, once with `acp-claude` (model: the gateway's Sonnet, to
-   keep it cheap) and once with `acp-opencode` + GLM-5.3. Assert §7.2's plumbing list and
-   `cost.source` (`acp_usage_update` for Claude; `none` for opencode until Stage 3 adds pricing).
+1. Zero-API: `CAPEVOLVE_E2E_OPTIMIZER=acp-mock bash ci/e2e_all_algorithms.sh` passes. The 3
+   deterministic algorithms run through `acp-mock` with the same `test_reward` as the `mock` run;
+   the 2 agent-mode algorithms only verify the handoff.
+2. Real (`core/tests/test_acp_real_e2e.py`, new, opt-in, using the §7.2 recipe): hill-climb on
+   toy-calc, `max_iterations: 2`, `num_trials: 1`. Run it twice:
+   - with `acp-claude` and `optimizer_model: aws/claude-sonnet-5-5`, which D8 rule 3 maps to the
+     adapter's `sonnet` value (cheap);
+   - with `acp-opencode` + GLM-5.3 (`optimizer_model: rits/rits/zai-org/glm-5-3`).
+   Assert §7.2's plumbing list and `cost.source`: `acp_usage_update` for Claude, `none` for
+   opencode until Stage 3 adds pricing.
+3. **Answer Q1 now** (it is cheap): rerun the `acp-claude` case with `/usr/local/bin` (the
+   `claude` CLI) removed from PATH. Keep node's own path; check `which node` first and, if node
+   is also in `/usr/local/bin`, use a temp dir with only a `node` symlink. Record whether it
+   still works in §9 Q1. Until answered, Stage 6 assumes `claude` is required. Also record
+   whether `ANTHROPIC_MODEL` (`acp_model_env`) is honoured by checking the adapter's reported
+   `currentValue`.
 
 **Done when.** The gate is green, both e2e runs pass, and the results are recorded in the commit
 body.
@@ -837,19 +973,25 @@ agent.
 **Files.**
 - `acp_client.py` / `run.py`:
   - D5 turn, USD and timeout caps with `session/cancel`, then grace, then kill;
+  - the effective tool-call cap per D5 (native turn budget → `5·N` backstop; else
+    `N · acp_turn_factor`), reported in `acp.tool_call_cap`;
   - the new run-optimizer `--timeout` flag (default none);
   - the env override `CAPEVOLVE_ACP_CANCEL_GRACE`.
-  - The `{budget}`/`{usd}` placeholders in `acp_session_meta` are rendered only when the flags
-    are given; otherwise drop the keys containing them. Implement this by rendering the JSON
-    after removing placeholder-valued leaves.
-- D8 complete: rule 4 (`acp_model_env`), hard fail with the list of option values (exit 2),
-  `acp.model` reported.
-- D4 step 2: pricing via `cap_evolve.pricing.token_cost`.
-  - Add run-optimizer flags `--price-in/--price-out`. `cli.py` passes the spec
-    `optimizer_price_in/out` into `opt_cmd`; host.py and `conductor_backend` pass them too.
-  - Add the two spec keys to whatever validates spec keys: grep `KNOWN_SPEC_KEYS` /
-    `reserved` in `core/cap_evolve/specfile.py` and `cli.py doctor`, and follow the pattern used
-    for `optimizer_usd_per_iter`.
+  - `acp_session_meta` placeholder rendering exactly as specified in D2's key table.
+- D8 complete: the before-spawn `acp_model_env`, the outcome rules, the hard fail with the list
+  of option values (exit 2), and `acp.model` / `acp.model_source` reported.
+- D4 step 2: pricing, both code paths in D4.
+  - Add run-optimizer flags `--price-in/--price-out`. Three callers pass them from the spec:
+    - `cli.py` appends `--price-in X --price-out Y` to `opt_cmd` when the spec sets
+      `optimizer_price_in/out` (next to the existing `--usd-budget` logic);
+    - host.py reads the same keys from the spec it already loads (`_spec`) and appends them to its
+      run-optimizer `cmd`;
+    - `conductor_backend` reads them from `self.spec` in the proposer-job `cmd`.
+  - Validation: add `optimizer_price_in` and `optimizer_price_out` to
+    `specfile._SPEC_FLOAT_KEYS` (`core/cap_evolve/specfile.py`, line ~918); 0 is allowed and
+    negative values are rejected (check how that validator treats bounds and add a `>= 0` check
+    if it has none). Add both keys to the key-to-section map in `core/cap_evolve/dashboard.py`
+    (where `optimizer_usd_per_iter` maps to "Algorithm & optimizer").
   - `pricing.py` gets `glm` and `gpt-oss` rows only if the numbers come from a cited public price
     list (otherwise leave them unpriced and rely on overrides).
 - `cli.py`: pass `--usd-budget`/`--budget` to ACP rows exactly as today. They are now honoured
@@ -857,12 +999,18 @@ agent.
   ignore it" to mention ACP.
 
 **Tests** (`core/tests/test_acp_budgets.py`, all `acp-mock`):
-- the turn cap cancels after N+1 tool calls → `stop.subtype == "error_max_turns"`;
-- the USD cap cancels when the scripted incremental cost passes it →
-  `error_max_budget_usd`, and the booked cost is at least the cap;
+- the turn cap: a row without native budget and `acp_turn_factor: "1"` cancels after N+1 tool
+  calls → `stop.subtype == "error_max_turns"`; with native meta the backstop is `5·N`, and the
+  rendered `_meta` reaches the mock (it echoes what it received);
+- the USD cap cancels when the scripted incremental `usage_update` cost passes it →
+  `error_max_budget_usd`, and the booked cost is at least the cap; with `no_cost` the cap is
+  inert and a warning is printed;
+- a cancelled `no_cost` turn reports `total_cost_usd: null`, `tokens: null` (never 0.0) unless a
+  zero price is configured;
 - the timeout → `error_timeout`, and the run returns within timeout + grace + 5 s;
 - an agent that ignores `session/cancel` (script `"ignore_cancel": true`) is killed after the
-  grace period and reported as `agent_error` with `cancelled_by` set;
+  grace period → the subtype of the cancel cause, `is_error: false`,
+  `terminal_reason: "cancel_ignored"` (D3 precedence), and **no retry** in host.py;
 - model selection: an exact match, a `/M` suffix match, a description match (scripted claude-like
   options), an env fallback, and no match → exit 2 listing the values;
 - pricing: `no_cost` plus `--price-in 1 --price-out 2` → `source == "priced_tokens"` and the
@@ -874,11 +1022,12 @@ agent.
 
 **End to end.**
 1. Zero-API e2e gate.
-2. Real: `acp-opencode` + GLM-5.3 with `optimizer_max_turns: 2` on a prompt that needs more
-   tool calls → `error_max_turns` and the loop continues to the next iteration. Then with
-   `--price-in 0 --price-out 0` → `cost.source == "priced_tokens"`, `0.0`.
-3. Real: `acp-claude` with `optimizer_usd_per_iter: 0.02` → `error_max_budget_usd` (or the
-   adapter's own budget stop), with a recorded cost near the cap.
+2. Real: `acp-opencode` + GLM-5.3 with `optimizer_max_turns: 2` on toy-calc (the optimizer reads
+   several files, so it needs more tool calls) → `error_max_turns`, and the loop continues to the
+   next iteration. With `optimizer_price_in: 0` / `optimizer_price_out: 0` →
+   `cost.source == "priced_tokens"`, `total_cost_usd == 0.0`.
+3. Real: `acp-claude` with `optimizer_usd_per_iter: 0.05` → `error_max_budget_usd`, with a
+   recorded cost at or slightly above the cap.
 
 **Commit.** `feat(acp): per-iteration turn/$/time budgets via session/cancel, model selection, token pricing`
 
@@ -903,10 +1052,16 @@ it delegates.
   workdir, `outputByteLimit`). `terminal/output` returns `{output, truncated, exitStatus?}`;
   `wait_for_exit` blocks until exit; `kill` and `release` clean up. All terminals are killed on
   `close()`.
-- `run.py`: advertise the capabilities per `acp_client_fs`/`acp_client_terminal`; pass
-  run_dir/project context (env `CAPEVOLVE_RUN_DIR` if set, plus the workdir) to the policy; put
-  denials into `stop.permission_denials` with the `{tool_name, tool_input}` shape host.py's
+- `run.py`: advertise the capabilities per `acp_client_fs`/`acp_client_terminal`; add the
+  `--run-dir` flag and resolve run and project context exactly as D6 says; put denials into
+  `stop.permission_denials` with the `{tool_name, tool_input}` shape host.py's
   `_backgrounding_near_misses` reads.
+- `cli.py`: export `CAPEVOLVE_RUN_DIR` (absolute) into `os.environ` right after baseline returns
+  `run_dir` (D6), before the algorithm, conductor or host branches. Test it: in a deterministic
+  `acp-mock` run, the mock script requests permission to edit a path that the hook's rules
+  protect (a `*test*gold*` file, `deny_sealed_edits._is_gold`), and the request is rejected.
+  Use a rule the shared helper is proven to carry; don't assume `splits.json` is protected
+  unless `decide()` says so.
 - Registry: set `acp_client_terminal: "true"` / `acp_client_fs: "true"` only on rows where the
   real-agent probe below shows the agent uses them.
 
@@ -938,23 +1093,35 @@ unattended with the same diagnostics as the Claude CLI. AO-2 conductor jobs run 
 
 **Files.**
 - `host.py`:
-  - **Default agent:** `--agent` defaults to `os.environ.get("CAPEVOLVE_AGENT") or
-    spec.get("agent_driver") or "claude-code"` (D12). The spec is read before argparse defaults
-    resolve, so restructure minimally.
+  - **Default agent:** `--agent` defaults to `os.environ.get("CAPEVOLVE_AGENT") or "claude-code"`
+    (D12). `cap-evolve run --agent-driver` stays explicit.
+  - **Prices:** pass `--price-in/--price-out` from the spec (Stage 3).
   - **Env:** `_agent_env` keeps `BASH_*_TIMEOUT_MS` (harmless for others, needed for claude
     rows and `acp-claude`) and adds `CAPEVOLVE_RUN_DIR` for the D6 policy.
-  - **Briefing:** the `run_in_background` / background-cap paragraph (near the "at most 2
+  - **Briefing:** the background-concurrency paragraph (near the "never have more than 2
     `run_in_background` Bash calls" text) is Claude Code vocabulary. Render it only for rows
-    with `parallel: "true"`; otherwise state the generic rule (finish every command in the
-    foreground of the same turn).
-  - **Stop handling:** none needed, thanks to D3. Add a test that proves it.
+    with `background_tasks: "true"` (D2; `claude-code` and `acp-claude`). Otherwise state the
+    generic rule: finish every command in the foreground of the same turn. Add
+    `background_tasks: "true"` to the existing `claude-code` row in this stage.
+  - **Stop handling:** D3 keeps most of it unchanged. **Add one branch** to the `incomplete`
+    diagnosis: when `stop_reason` is `error_max_budget_usd`, advise raising
+    `optimizer_usd_per_iter` / `max_optimizer_usd`; when it is `error_timeout`, advise raising
+    host `--timeout`. Today both would fall through to "did not finish and did not run out of
+    turns", which is wrong for a cap we imposed.
+  - **Subagents:** run one real `acp-claude` host session whose briefing allows fan-out, and check
+    the transcript for subagent activity (`tool_call` with the adapter's Task/Agent tool name, or
+    the ACP subagent-session updates). Set `parallel: "true"` on `acp-claude` **only if** it is
+    observed; record the result in the commit body.
   - **Timeout:** forward `--timeout` to run-optimizer for ACP rows (graceful cancel instead of
     `subprocess.TimeoutExpired`), keeping the outer `subprocess.run(timeout=…)` as a backstop
     of timeout + 120 s.
-- `meter.py`: `_session_id` already reads `session_id` from the transcript (D9 provides it). Add
-  an ACP branch: if the transcript's lines carry `"dir"`, compute checkpoint usage from the
-  `usage_update` cost/`used` and prompt-response usage seen up to the checkpoint time, instead of
-  `~/.claude` logs. Keep `attribute_usd` unchanged.
+- `meter.py`: `_session_id` already finds `session_id` in the D9 init line. Add the ACP branch
+  described at the end of D9, selected when the init line has `"acp": true`:
+  - per-checkpoint USD from `usage_update.cost.amount` deltas;
+  - tokens only from prompt-response `usage`;
+  - never from `used`, and no `~/.claude` lookup.
+  Keep `attribute_usd` unchanged. When the agent emits no `usage_update`, checkpoints carry no
+  USD, and `attribute_usd` spreads the final priced total as it does today.
 - `core/cap_evolve/optimizer_cost.py`: no change, since it covers conversational Claude Code
   sessions. Add a docstring note that ACP-hosted runs are metered by `meter.py`.
 - `conductor_backend.py`: no code change expected (it uses run-optimizer). Verify `--budget` and
@@ -967,10 +1134,13 @@ unattended with the same diagnostics as the Claude CLI. AO-2 conductor jobs run 
 - `core/tests/test_agent_optimize_host.py` additions, using the existing stub-runner pattern
   plus a real `acp-mock` run:
   - an ACP payload with `subtype: error_max_turns` → "raise the turn budget" advice;
+  - `error_max_budget_usd` and `error_timeout` → the new specific advice (not the generic one);
   - `api_error` → retried, honouring `--max-retries`;
+  - `terminal_reason: cancel_ignored` → not retried;
   - `end_turn` with rounds left → the voluntary-stop advice;
-  - the default agent comes from `CAPEVOLVE_AGENT`;
-  - the briefing has no `run_in_background` text for a non-parallel row.
+  - the default agent comes from `CAPEVOLVE_AGENT`, and `cap-evolve run` without `--agent-driver`
+    still prints the handoff (unchanged behaviour);
+  - the briefing has no `run_in_background` text for a row without `background_tasks`.
 - `core/tests/test_acp_meter.py`: a synthetic ACP transcript with timed `usage_update`s and
   checkpoints → per-checkpoint tokens/USD; Claude logs are not consulted.
 - `core/tests/test_ao2_conductor.py`: one proposer job through `acp-mock` (a real subprocess),
@@ -996,10 +1166,17 @@ unattended with the same diagnostics as the Claude CLI. AO-2 conductor jobs run 
 included, and need no Claude component when an ACP row with a non-Claude model is chosen.
 
 **Files.**
-- `.github/workflows/benchmarks.yml` and `integration-tests.yml`: new input `optimizer`,
-  choices `claude-code`, `acp-claude`, `acp-opencode`, `mock`; default `claude-code` (D12).
-  Reword `optimizer_model`'s description so it no longer says "Claude Code optimizer". Pass the
-  input as `OPTIMIZER_SKILL` to `run_suite.sh`.
+- `.github/workflows/benchmarks.yml`: new input `optimizer`, choices `claude-code`, `acp-claude`,
+  `acp-opencode`, `mock`; default `claude-code` (D12). Reword the existing `optimizer_model`
+  input's description so it no longer says "Claude Code optimizer". Pass `optimizer` as env
+  `OPTIMIZER_SKILL` to the `run_suite.sh` step.
+- `.github/workflows/integration-tests.yml`: today it has **only a `bench` input**, and its
+  optimizer model is hard-coded (the step name says "optimizer claude-opus-4-8"). Add both
+  `optimizer` (same choices and default) and `optimizer_model` (default `claude-opus-4-8`, the
+  current value) inputs. Put `OPTIMIZER_SKILL` and `OPTIMIZER_MODEL` in the job `env` so that
+  `ci_setup.sh`'s provider preflight and `run_suite.sh` see them; today `ci_setup.sh` gets only
+  `AGENT_MODEL` from this workflow. Keep the `pull_request` trigger's behaviour identical (the
+  defaults reproduce today's run).
 - `ci/benchmarks/lib/run_suite.sh`:
   - render `optimizer_skill: ${OPTIMIZER_SKILL:-claude-code}` in the spec heredoc;
   - use `--agent "${OPTIMIZER_SKILL:-claude-code}"` for host.py;
@@ -1008,19 +1185,28 @@ included, and need no Claude component when an ACP row with a non-Claude model i
     - `acp-opencode` writes an `OPENCODE_CONFIG` from the resolved provider (`resolve_provider.sh`
       gives base URL, key and model; RITS and the LiteLLM gateways are OpenAI-compatible, so **no
       Messages proxy**) and exports the key under a name the config references;
-  - set `optimizer_price_in/out` for RITS models to `0` (RITS is "no budget") so cost is booked
-    as `0.0`, not unknown.
+  - prices: when the optimizer's resolved provider is RITS (`run_suite.sh` already branches on
+    `"$RESOLVED_PROVIDER" = "ibm-rits"` right after resolving the optimizer model, around line
+    226), render `optimizer_price_in: 0` and `optimizer_price_out: 0` (RITS is "no budget"), so
+    cost is booked as `0.0`, not unknown. For the ETE/ETE-INT gateways leave the prices unset:
+    `acp-claude` reports real cost through `usage_update`, and opencode on a gateway model falls
+    back to `pricing.token_cost`, or unknown for an unpriced model (D4). Document that unknown
+    cost means `max_optimizer_usd` is inert for that combination.
 - `ci/benchmarks/lib/ci_setup.sh`: install only the optimizer the job needs. `claude-code` → the
   existing claude install; `acp-claude` → `npm i -g --prefix $HOME/.local
-  @agentclientprotocol/claude-agent-acp@<pin>` (the Claude Agent SDK ships its own CLI, so check
-  whether `claude` is still required and document it); `acp-opencode` →
+  @agentclientprotocol/claude-agent-acp@0.113.0`, plus the existing `claude` install unless Q1
+  (Stage 2) showed it is not needed; `acp-opencode` →
   `npm i -g --prefix $HOME/.local opencode-ai@<pin>`. Keep the npm-cache warming pattern already
   used for claude-code.
 - `ci/benchmarks/model_catalog.txt`: GLM-5.3 is **not listed today** (checked 2026-11-30). Add
   it following that file's header rules (read the header first; the catalog also feeds the
   workflow dropdowns via `sync_models.py`, so run that and its test).
-- Record which optimizer row served the run in the run record (`ci/benchmarks/lib/record.py`:
-  add `optimizer_skill` next to `optimizer_provider`) and in the job summary.
+- Record which optimizer row served the run. `optimizer_provider` is written in the runmeta
+  JSON heredoc in `.github/workflows/benchmarks.yml` (around line 781), not in `record.py`. Add
+  `"optimizer_skill": "${OPTIMIZER_SKILL:-claude-code}"` next to it; do the same in
+  integration-tests if it writes runmeta. `ci/benchmarks/lib/record.py` merges runmeta through,
+  so it needs no code change, but `test_record.py` should assert the field passes through. Add
+  it to the job summary as well.
 
 **Tests.**
 - `ci/benchmarks/lib/test_*`: a new `test_run_suite_optimizer_row.sh` (or a Python equivalent
@@ -1033,7 +1219,7 @@ included, and need no Claude component when an ACP row with a non-Claude model i
   behaviour change for the default.
 - `core/tests/test_benchmarks_*`: update any test asserting the literal `optimizer_skill:
   claude-code` or `--agent claude-code` to assert the default instead.
-- `test_record.py`: the new field.
+- `test_record.py`: the `optimizer_skill` runmeta field passes through.
 
 **End to end.**
 1. Local gate plus a local dry run of `run_suite.sh` for the toy or `tau2` smoke if its
@@ -1055,11 +1241,19 @@ decision on defaults.
 1. Same spec, splits and seed: `claude-code` (CLI) vs `acp-claude` (same model) vs
    `acp-opencode` + GLM-5.3. Run on toy-calc hill-climb (local, cheap) and on one real benchmark
    smoke tier through `Benchmarks` (with the user's OK). Collect `best_val`, `test_reward`,
-   `test_delta`, optimizer cost, seconds, iterations and stop reasons into a table in
-   `docs/acp-agent.md` §8 Stage 7 results.
+   `test_delta`, optimizer cost, seconds, iterations, tool calls per iteration and stop reasons
+   into the **Stage 7 results** table below.
 2. Parity criteria: `acp-claude` vs `claude-code` has no systematic gap beyond run-to-run noise
-   (compare against the CLI row's own repeat variance on the same config). Cost is recorded for
-   both, and every stop reason is classified.
+   (compare against the CLI row's own repeat variance on the same config; run each at least
+   twice). Cost is recorded for both, and every stop reason is classified. Also compare work
+   per iteration (tool calls) and tune `acp_turn_factor` (D5) for non-native rows so that ACP
+   rows are not systematically starved or over-budgeted at the same `optimizer_max_turns`.
+
+#### Stage 7 results
+
+| Benchmark / tier | Optimizer row | Model | Runs | best_val | test_reward | test_delta | Optimizer $ | Seconds | Tool calls / iter | Stop reasons |
+|---|---|---|---|---|---|---|---|---|---|---|
+| *(fill in)* | | | | | | | | | | |
 3. **Ask the user** whether to flip the defaults:
    - CI `optimizer` input → `acp-claude` (closest to history) or `acp-opencode` (no Claude);
    - `host.py`'s fallback agent;
@@ -1110,7 +1304,9 @@ existing `AGENTS.md` is preserved. Plus the gate.
    - **What & why**: from §1;
    - **Evidence**: Stage 2/3/5 real-run results and Stage 7's table;
    - **Checklist**: every box filled with what was actually run.
-   **Ask the user before opening it**: it is outward-facing.
+   **Ask the user before opening it**: it is outward-facing. Also offer the Stage 0
+   spreadsheetbench fix as its own small PR (cherry-pick onto a branch off `upstream/main`). If
+   the user prefers, revert it from this branch so the ACP PR stays single-topic.
 4. Run `review-cycles` (3 rounds of two independent reviewers), fix the findings, and push.
 
 **Commit(s).** `docs: ACP optimizer support — README, getting started, changelog`, then the review
@@ -1133,8 +1329,9 @@ fix commits.
 | Toy-calc real e2e may not "succeed" (find `[CALC]`) | Tests assert plumbing only; improvement is recorded as information |
 
 **Open questions** (decide when the stage that needs them is reached, and record the answer here):
-- Q1 (Stage 6): does `claude-agent-acp` need the `claude` CLI binary at runtime, or is the
-  Claude Agent SDK self-contained? It determines CI install steps.
+- Q1 (answered in Stage 2, used in Stage 6): does `claude-agent-acp` need the `claude` CLI
+  binary at runtime, or is the Claude Agent SDK self-contained? It determines CI install steps.
+  Default until answered: assume it is required.
 - Q2 (Stage 4): which real agents actually use client `fs`/`terminal` when advertised?
 - Q3 (Stage 7): which ACP row becomes the default? (A user decision.)
 
