@@ -634,14 +634,17 @@ There, cap-evolve is not the ACP client; the user's agent or editor is. This pla
 skills easier to install for non-Claude hosts and documents the limits (Stage 8). A
 host-agnostic honesty proxy (an ACP proxy between any editor and any agent) is future work (§9).
 
-**D12. Defaults.**
-- `host.py --agent` defaults to `$CAPEVOLVE_AGENT`, else `claude-code` (unchanged until Stage 7).
-  **`cap-evolve run --agent-driver` stays explicit and opt-in** (`cli.py` defaults it to `None`
+**D12. Defaults: no change (user decision, 2026-11-30).**
+ACP rows are **an additional supported option**. Every existing default stays exactly as it is:
+the example specs, the `claude-code` row and the CI default optimizer. Concretely:
+- `host.py --agent` defaults to `$CAPEVOLVE_AGENT`, else `claude-code` as today. The env var is
+  only an opt-in convenience.
+- **`cap-evolve run --agent-driver` stays explicit and opt-in** (`cli.py` defaults it to `None`
   on purpose: without it agent mode hands off to the conversation). Defaulting it would silently
   make every agent-mode run headless. No new spec key is added for this.
-- CI gains an `optimizer` workflow input (default `claude-code` until Stage 7).
-- **Flipping the CI default to an ACP row is a user decision** taken in Stage 7 after the parity
-  A/B, because it changes the comparability of published numbers. Ask the user before flipping.
+- CI gains an `optimizer` workflow input whose default is `claude-code`, so every existing
+  dispatch, scheduled run and `pull_request` run behaves identically.
+- Do **not** change any default anywhere as part of this work. Revisit only if the user asks.
 
 ---
 
@@ -741,7 +744,7 @@ file is safe to keep in `/tmp`, but never commit it. Real-agent tests read `CAPE
 | 4 | Permission policy and client-served fs/terminal | ☐ |
 | 5 | Agent-mode host, conductor and metering on ACP | ☐ |
 | 6 | CI and benchmark wiring for ACP optimizers | ☐ |
-| 7 | Parity A/B and the default switch (user decision) | ☐ |
+| 7 | Local comparison evidence (no default change) | ☐ |
 | 8 | Interactive pipeline portability (installer, router, docs) | ☐ |
 | 9 | Documentation, changelog, PR and review cycles | ☐ |
 
@@ -1221,28 +1224,42 @@ included, and need no Claude component when an ACP row with a non-Claude model i
   claude-code` or `--agent claude-code` to assert the default instead.
 - `test_record.py`: the `optimizer_skill` runmeta field passes through.
 
-**End to end.**
-1. Local gate plus a local dry run of `run_suite.sh` for the toy or `tau2` smoke if its
-   dependencies can be installed.
-2. **With the user's explicit OK** (it spends shared budget and needs the repo secrets, which may
-   not exist on the fork): dispatch `Integration tests` (`bench=tau2_sierra`, one task) with
-   `optimizer=acp-opencode`, `optimizer_model=` a GLM/RITS plain name, and once with
-   `optimizer=acp-claude`. If dispatch is not possible, say so in the commit body and leave it
-   for Stage 7.
+**End to end.** The user has decided that CI needs **a smoke test proving the workflows work
+with ACP, and nothing more**: no multi-tier runs and no comparison runs in CI.
+1. Local gate plus a local dry run of `run_suite.sh`'s spec rendering and provider wiring for
+   each optimizer row.
+2. **CI smoke (authorised by the user; keep it to exactly these runs):**
+   - `Benchmarks`, `tier=smoke`, one benchmark (`tau2`), `optimizer=acp-opencode` with a GLM-5.3
+     RITS plain model name (no Claude component);
+   - the same with `optimizer=acp-claude`;
+   - `Integration tests`, one leg (`bench=tau2_sierra`), `optimizer=acp-opencode`, to prove the
+     new inputs on that workflow.
+   The pass criterion is that the workflow completes, the run record has
+   `optimizer_skill: acp-…`, the optimizer actually ran (its transcript is in the artifacts), a
+   cost block with a `source` is present, and the test number is sealed. Score is not a
+   criterion.
+3. Where to dispatch: `workflow_dispatch` runs the workflow file from a branch **of the repo you
+   dispatch on**, and the benchmark jobs need the gateway secrets. First check
+   `gh secret list --repo erezh16/cap-evolve`. If the fork has the secrets (and a runner), dispatch
+   there with `--ref acp-agent`. If not, **ask the user** whether to push the branch to
+   `skillberry-ai/cap-evolve` for the dispatch. Do not push to upstream unasked.
+4. Record each run's link, provider, duration and cost in the commit body and in the Stage 9 PR
+   evidence. If the smoke cannot be dispatched, say so plainly and leave the stage unticked.
 
 **Commit.** `ci: choose the optimizer row per dispatch, including ACP agents on OpenAI-compatible providers`
 
-### Stage 7: parity A/B and the default switch
+### Stage 7: local comparison evidence (no default change)
 
-**Goal.** Evidence that ACP rows match the Claude CLI row where they should, and a deliberate
-decision on defaults.
+**Goal.** Show that ACP rows behave like the Claude CLI row where they should, so the PR can
+state honestly what an ACP user gets. Per the user's decision (D12), **no default changes** in
+this stage, and **no CI runs** beyond Stage 6's smoke.
 
 **Steps.**
-1. Same spec, splits and seed: `claude-code` (CLI) vs `acp-claude` (same model) vs
-   `acp-opencode` + GLM-5.3. Run on toy-calc hill-climb (local, cheap) and on one real benchmark
-   smoke tier through `Benchmarks` (with the user's OK). Collect `best_val`, `test_reward`,
-   `test_delta`, optimizer cost, seconds, iterations, tool calls per iteration and stop reasons
-   into the **Stage 7 results** table below.
+1. Same spec, splits and seed, on toy-calc hill-climb **locally** (cheap; RITS costs nothing):
+   `claude-code` (CLI) vs `acp-claude` (same model) vs `acp-opencode` + GLM-5.3. Collect
+   `best_val`, `test_reward`, `test_delta`, optimizer cost, seconds, iterations, tool calls per
+   iteration and stop reasons into the **Stage 7 results** table below. Add the Stage 6 CI smoke
+   runs' numbers as extra rows, labelled "CI smoke".
 2. Parity criteria: `acp-claude` vs `claude-code` has no systematic gap beyond run-to-run noise
    (compare against the CLI row's own repeat variance on the same config; run each at least
    twice). Cost is recorded for both, and every stop reason is classified. Also compare work
@@ -1254,17 +1271,13 @@ decision on defaults.
 | Benchmark / tier | Optimizer row | Model | Runs | best_val | test_reward | test_delta | Optimizer $ | Seconds | Tool calls / iter | Stop reasons |
 |---|---|---|---|---|---|---|---|---|---|---|
 | *(fill in)* | | | | | | | | | | |
-3. **Ask the user** whether to flip the defaults:
-   - CI `optimizer` input → `acp-claude` (closest to history) or `acp-opencode` (no Claude);
-   - `host.py`'s fallback agent;
-   - the example specs' comments.
-   Do not flip without an answer. Keep the `claude-code` CLI row either way.
-4. If flipped: update the defaults, the `benchmarks.yml` header comment ("optimizer Claude Code @
-   … by default"), `ci/benchmarks/README.md`, and the tests that assert defaults.
 
-**Tests.** The gate. Any test that pins defaults is updated together with the flip.
+3. If step 2 changed `acp_turn_factor` in the registry, that is the only code change in this
+   stage. Run the gate.
 
-**Commit.** `feat: ACP optimizer parity evidence; default optimizer is <row>` (or `docs: ACP parity evidence` if not flipped)
+**Tests.** The gate.
+
+**Commit.** `docs(acp-agent): local comparison evidence for ACP optimizer rows` (plus the registry tweak if any)
 
 ### Stage 8: interactive pipeline portability
 
@@ -1295,7 +1308,8 @@ existing `AGENTS.md` is preserved. Plus the gate.
 
 **Steps.**
 1. Update `README.md` (the supported-agents line), `docs/GETTING_STARTED.md` (choosing an
-   optimizer, with ACP rows first if defaults were flipped), `CHANGELOG.md`, and
+   optimizer: add the ACP rows as options next to the existing ones, defaults unchanged per D12),
+   `CHANGELOG.md`, and
    `skills/optimizers/run-optimizer/SKILL.md`. Mark every completed stage in this document's
    progress table.
 2. Run the stage gate once more on a fresh merge of `upstream/main`.
@@ -1320,7 +1334,7 @@ fix commits.
 |---|---|
 | ACP features are optional and uneven (cost, modes, permission prompts, fs/terminal delegation) | D4 fallbacks with explicit `source`; the agent's capabilities are recorded in `acp.agent`; never claim a guarantee a given agent does not provide (§5) |
 | Budget caps are soft (cancel latency) | Documented; the cumulative `max_optimizer_usd` remains the hard stop between iterations; the Claude CLI row's native cap stays available |
-| Adapters (`claude-agent-acp`, `codex-acp`) differ from the CLIs (settings, hooks, cost fields) | Stage 7 A/B; pin adapter versions in registry rows and CI; record `agentInfo.version` in every run |
+| Adapters (`claude-agent-acp`, `codex-acp`) differ from the CLIs (settings, hooks, cost fields) | Stage 7 local comparison and the Stage 6 CI smoke; pin adapter versions in registry rows and CI; record `agentInfo.version` in every run |
 | Agents may prompt for interactive auth | `authenticate` only for non-interactive methods; otherwise exit 2 with the method list (D1) |
 | Model ids differ per agent | D8 matching rules plus a hard fail |
 | Secrets in transcripts | `_redact` covers the new keys (Stage 2); a test asserts it |
@@ -1333,7 +1347,8 @@ fix commits.
   binary at runtime, or is the Claude Agent SDK self-contained? It determines CI install steps.
   Default until answered: assume it is required.
 - Q2 (Stage 4): which real agents actually use client `fs`/`terminal` when advertised?
-- Q3 (Stage 7): which ACP row becomes the default? (A user decision.)
+- Q3, resolved 2026-11-30 (user): **no default changes**; ACP rows are an additional option
+  (D12). CI gets a smoke test only (Stage 6).
 
 **Out of scope for this PR:**
 - the agent under test inside benchmarks (Harbor/SkillsBench `claude-code`, parsec arms);
