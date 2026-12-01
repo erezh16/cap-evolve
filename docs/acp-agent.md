@@ -738,7 +738,7 @@ file is safe to keep in `/tmp`, but never commit it. Real-agent tests read `CAPE
 | Stage | Title | Status |
 |---|---|---|
 | 0 | Pre-flight: environment, baseline, fix the flaky spreadsheetbench stamp | ☑ |
-| 1 | Stdlib ACP client + offline ACP mock agent | ☐ |
+| 1 | Stdlib ACP client + offline ACP mock agent | ☑ |
 | 2 | `transport: acp` in run-optimizer, registry rows, transcripts, cost and stop normalisation | ☐ |
 | 3 | Budgets, timeouts, cancellation, model selection, pricing overrides | ☐ |
 | 4 | Permission policy and client-served fs/terminal | ☐ |
