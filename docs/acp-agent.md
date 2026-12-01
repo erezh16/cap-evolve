@@ -347,7 +347,10 @@ shell, report". Results:
 
 1. **Cost is not universal.** Use `usage_update.cost` when present, otherwise price the tokens.
    Self-hosted or RITS models need an explicit price (possibly 0) to make `max_optimizer_usd`
-   meaningful.
+   meaningful. **Stage 3 correction:** claude-agent-acp 0.113.0 sends `usage_update` many times
+   per turn, but only the last one, at the end of the turn, carries `cost`; the mid-turn ones have
+   only `used`/`size`. So no probed agent has a *running* cost, and D5's client-side USD cap
+   cannot act mid-turn for either. `acp-claude` therefore passes the cap natively (D10).
 2. **A cancelled turn's response carries no usage.** If the agent streams `usage_update.cost`, the
    last value before the cancel is the true cost. If it does not (opencode), a cancelled turn's
    spend is **unknown** and must be reported as such, never as 0 (D4).
@@ -471,6 +474,14 @@ voluntary, finished, retryable) works unchanged:
 `num_turns` = number of distinct tool calls (D5). `api_error` is the value host.py's
 `_RETRYABLE_TERMINAL_REASONS` already retries.
 
+*Stage 3 amendment.* A native limit the row passed to the agent (`maxTurns` / `maxBudgetUsd`
+via `acp_session_meta`) comes back from claude-agent-acp 0.113.0 as JSON-RPC error -32603
+"Internal error: Reached maximum budget ($X)" / "… Reached maximum number of turns (N)", not
+as `max_turn_requests`. It maps to `error_max_budget_usd` / `error_max_turns` with
+`is_error: false`, `terminal_reason` null and exit 0, the same as the cancellations we
+cause. Otherwise a cap cap-evolve imposed would read as an agent crash (exit 1) and the
+partial edit would be discarded.
+
 Precedence when an agent ignores `session/cancel` and is killed after the grace period: the
 subtype still comes from **why we cancelled** (`error_max_turns` / `error_max_budget_usd` /
 `error_timeout`), with `is_error: false` and `terminal_reason: "cancel_ignored"`. A kill we
@@ -506,7 +517,9 @@ With source 2 there is no running figure, so report `total_cost_usd: null`, `tok
 cost is then 0.0 regardless of tokens, so report `0.0` with `source: priced_tokens` and
 `tokens: null`.
 
-**D5. Client-side budgets.**
+**D5. Client-side budgets.** *(Stage 3: where a row passes a budget natively through
+`acp_session_meta`, the agent enforces it and the client cap is a backstop. A native limit the
+agent reports as a JSON-RPC error maps like our own cancel: see the D3 amendment below.)*
 - `--budget N` (turns). ACP has no turn counter; the observable unit is a tool call. Claude's
   `--max-turns` counts assistant turns, and one turn may issue several tool calls, so **a
   tool-call cap is stricter than a turn cap**. Rule:
@@ -628,8 +641,10 @@ times. Tokens come only from prompt-response `usage` (available after a turn end
   which needs the network at run time and defeats the `shutil.which` check. Other keys:
   `acp_mode: bypassPermissions`, `acp_model_env: ANTHROPIC_MODEL`, `skills_dir: .claude/skills`,
   `instructions_file: CLAUDE.md`, `background_tasks: "true"`,
-  `acp_session_meta: '{"claudeCode":{"options":{"maxTurns":"{budget}","disallowedTools":["Monitor"]}}}'`
-  (Stage 2 added `disallowedTools: ["Monitor"]`, mirroring the `claude-code` row's
+  `acp_session_meta: '{"claudeCode":{"options":{"maxTurns":"{budget}","maxBudgetUsd":"{usd}","disallowedTools":["Monitor"]}}}'`
+  (Stage 3 added `maxBudgetUsd`, because the adapter reports cost only at the end of a turn
+  (§5, consequence 1), so only the SDK can stop a turn on dollars. Stage 2 added
+  `disallowedTools: ["Monitor"]`, mirroring the `claude-code` row's
   `--disallowedTools Monitor` (#431); the adapter spreads `_meta.claudeCode.options` into the
   Claude Agent SDK options, so both keys are honoured). **`parallel` stays
   unset** until Stage 5 verifies subagents over ACP; the registry says to set it only for a
@@ -752,7 +767,7 @@ file is safe to keep in `/tmp`, but never commit it. Real-agent tests read `CAPE
 | 0 | Pre-flight: environment, baseline, fix the flaky spreadsheetbench stamp | ☑ |
 | 1 | Stdlib ACP client + offline ACP mock agent | ☑ |
 | 2 | `transport: acp` in run-optimizer, registry rows, transcripts, cost and stop normalisation | ☑ |
-| 3 | Budgets, timeouts, cancellation, model selection, pricing overrides | ☐ |
+| 3 | Budgets, timeouts, cancellation, model selection, pricing overrides | ☑ |
 | 4 | Permission policy and client-served fs/terminal | ☐ |
 | 5 | Agent-mode host, conductor and metering on ACP | ☐ |
 | 6 | CI and benchmark wiring for ACP optimizers | ☐ |

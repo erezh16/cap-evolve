@@ -38,19 +38,34 @@ _SESSION_VARS = ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_CHILD_SESS
                  "CLAUDE_CODE_CHILD_NOTES_DIR", "CLAUDE_CODE_EXECPATH")
 
 
-def _case(row: str) -> dict:
+#: case id -> (row, extra spec keys, expected cost source, expected last-step stop subtype or None)
+CASES = {
+    # Stage 2: plain runs.
+    "acp-claude": ("acp-claude", {}, "acp_usage_update", None),
+    "acp-opencode": ("acp-opencode", {}, "none", None),
+    # Stage 3: a turn cap on opencode (cancelled -> error_max_turns, loop continues) with a zero
+    # price (RITS bills nothing) -> priced 0.0; a per-iteration $ cap on claude.
+    "acp-opencode-turncap": ("acp-opencode", {"optimizer_max_turns": 2, "optimizer_price_in": 0,
+                                              "optimizer_price_out": 0},
+                             "priced_tokens", "error_max_turns"),
+    "acp-claude-usdcap": ("acp-claude", {"optimizer_usd_per_iter": 0.05}, "acp_usage_update",
+                          "error_max_budget_usd"),
+}
+
+
+def _agent(row: str) -> dict:
     if row == "acp-claude":
-        return {"binary": "claude-agent-acp", "model": "aws/claude-sonnet-5-5",
-                "env": {}, "source": "acp_usage_update", "keys": {}}
+        return {"binary": "claude-agent-acp", "model": "aws/claude-sonnet-5-5", "env": {}}
     cfg = os.environ.get("CAPEVOLVE_ACP_GLM_CONFIG", "")
     return {"binary": "opencode",
             "model": os.environ.get("CAPEVOLVE_ACP_GLM_MODEL", "rits/rits/zai-org/glm-5-3"),
-            "env": {"OPENCODE_CONFIG": cfg}, "source": "none", "keys": {}, "config": cfg}
+            "env": {"OPENCODE_CONFIG": cfg}, "config": cfg}
 
 
-@pytest.mark.parametrize("row", ["acp-claude", "acp-opencode"])
-def test_real_acp_agent_drives_hill_climb_on_toy_calc(tmp_path, row):
-    case = _case(row)
+@pytest.mark.parametrize("case_id", list(CASES))
+def test_real_acp_agent_drives_hill_climb_on_toy_calc(tmp_path, case_id):
+    row, keys, want_source, want_subtype = CASES[case_id]
+    case = _agent(row)
     if shutil.which(case["binary"]) is None:
         pytest.skip(f"{case['binary']} not on PATH")
     if row == "acp-opencode" and not (case.get("config") and os.path.exists(case["config"])
@@ -59,7 +74,7 @@ def test_real_acp_agent_drives_hill_climb_on_toy_calc(tmp_path, row):
     proj = make_toy_project(tmp_path, algorithm_skill="hill-climb",
                             orchestration_mode="deterministic", optimizer_skill=row,
                             optimizer_model=case["model"], max_iterations=2, num_trials=1,
-                            **case["keys"])
+                            stall=5, **keys)
     transcript = tmp_path / "optimizer.transcript.jsonl"
     env = toy_env(CAPEVOLVE_OPTIMIZER_TRANSCRIPT=transcript, **case["env"])
     for k in _SESSION_VARS:
@@ -69,7 +84,7 @@ def test_real_acp_agent_drives_hill_climb_on_toy_calc(tmp_path, row):
     seconds = round(time.time() - t0, 1)
     keep = os.environ.get("CAPEVOLVE_REAL_ACP_ARTIFACTS")
     if keep:                                   # keep the evidence past pytest's tmp cleanup
-        dest = os.path.join(keep, f"{row}-{int(t0)}")
+        dest = os.path.join(keep, f"{case_id}-{int(t0)}")
         shutil.copytree(tmp_path, dest, symlinks=True, dirs_exist_ok=True)
         with open(os.path.join(dest, "run.stderr"), "w", encoding="utf-8") as f:
             f.write(run.stderr)
@@ -85,14 +100,21 @@ def test_real_acp_agent_drives_hill_climb_on_toy_calc(tmp_path, row):
     assert init and init["acp"] is True
     last = lines[-1]
     assert last["type"] == "result" and last["acp"] is True and last["subtype"]
-    assert last["cost_source"] == case["source"], last
+    assert last["cost_source"] == want_source, last
+    if want_subtype:
+        assert last["subtype"] == want_subtype, last
+        assert last["is_error"] is False
     spent = run.json("state.json")["spent"]
+    steps = [e for e in run.events() if e.get("kind") in ("step", "optimizer_error")]
+    assert len(steps) == 2, f"the loop did not run both iterations: {steps}"
+    if want_source == "priced_tokens":
+        assert spent["optimizer_usd"] == 0.0
     improved = final["best_id"] != final["baseline_id"]
     print("\nREAL-ACP " + json.dumps({
-        "row": row, "agent": init.get("agent"), "model": case["model"], "seconds": seconds,
+        "case": case_id, "row": row, "agent": init.get("agent"), "model": case["model"], "seconds": seconds,
         "optimizer_usd": spent.get("optimizer_usd"), "optimizer_tokens": spent.get("optimizer_tokens"),
         "iterations": spent.get("iterations"), "best_val": spent.get("best_val"),
         "test_reward": final["test"].get("reward"), "improved": improved,
         "last_stop": {k: last.get(k) for k in ("subtype", "stop_reason", "num_turns",
                                                "terminal_reason")},
-        "cost_source": last["cost_source"]}))
+        "cost_source": last["cost_source"], "last_cost_usd": last.get("total_cost_usd")}))

@@ -802,13 +802,16 @@ def _cmd_run(argv):
     if propose_model:
         opt_cmd += f" --model {propose_model}"
     # Per-iteration optimizer cap: run-optimizer maps --budget to the registry row's
-    # budget_flag_template (e.g. claude-code → --max-turns N), bounding each step's cost.
+    # budget_flag_template (e.g. claude-code → --max-turns N), bounding each step's cost. ACP
+    # rows (transport: acp) enforce it client-side as a tool-call cap via session/cancel.
     if spec.get("optimizer_max_turns"):
         opt_cmd += f" --budget {int(spec['optimizer_max_turns'])}"
     # Per-iteration optimizer USD cap: run-optimizer maps --usd-budget to the row's
     # usd_budget_flag (e.g. claude-code → --max-budget-usd N), enforced by the optimizer
-    # CLI itself. Rows without one (e.g. ibm-bob) ignore it — bound those via
-    # optimizer_max_turns and/or the cumulative max_optimizer_usd instead.
+    # CLI itself. ACP rows cancel the turn once the agent's running usage_update cost reaches
+    # it (agents that report no running cost make it inert, with a warning). Other rows without
+    # one (e.g. ibm-bob) ignore it — bound those via optimizer_max_turns and/or the cumulative
+    # max_optimizer_usd instead.
     # Every committed example quotes this as a bare number (0.0, 40.0), which YAML parses
     # as int/float and bool(0.0) is correctly False — but a hand-written capevolve.yaml
     # that quotes it as the STRING "0" hits the identical footgun #530 fixed one layer up
@@ -816,6 +819,12 @@ def _cmd_run(argv):
     # check would render an unintended near-zero --usd-budget instead of treating it as off.
     if spec.get("optimizer_usd_per_iter") not in (None, "", 0, "0"):
         opt_cmd += f" --usd-budget {float(spec['optimizer_usd_per_iter'])}"
+    # Explicit optimizer token prices (USD per MTok), for agents that report tokens but no
+    # cost (ACP rows, e.g. opencode). 0 is a real price (RITS / self-hosted), not "off", so
+    # only an absent key is skipped. CLI rows take their cost from the CLI and ignore these.
+    for key, flag in (("optimizer_price_in", "--price-in"), ("optimizer_price_out", "--price-out")):
+        if spec.get(key) not in (None, ""):
+            opt_cmd += f" {flag} {float(spec[key])}"
 
     # Algorithm semantics: the three hill-climb variants are one ``hill-climb``
     # skill selected by ``--focus``. Back-compat: translate the old skill names. An

@@ -1057,6 +1057,19 @@ def optimizer_spend_to_book(metered: dict, before: dict, now: dict) -> dict:
             "seconds": float(out["seconds"])}
 
 
+def _price_args(spec: dict) -> list[str]:
+    """run-optimizer ``--price-in/--price-out`` from the spec's ``optimizer_price_in/out``.
+
+    For agents that report tokens but no cost (ACP rows such as opencode). 0 is a real price
+    (RITS, self-hosted), so only an absent key is skipped; CLI rows ignore the flags.
+    """
+    out: list[str] = []
+    for key, flag in (("optimizer_price_in", "--price-in"), ("optimizer_price_out", "--price-out")):
+        if (spec or {}).get(key) not in (None, ""):
+            out += [flag, str(float(spec[key]))]
+    return out
+
+
 def _child_env() -> dict:
     env = dict(os.environ)
     env.setdefault("CAPEVOLVE_SKILLS_DIR", str(SKILLS))
@@ -1268,6 +1281,7 @@ def main(argv=None) -> int:
         cmd += ["--budget", str(int(args.budget))]
     if args.usd_budget:
         cmd += ["--usd-budget", str(float(args.usd_budget))]
+    cmd += _price_args(spec)
 
     # Retry loop: one attempt, plus up to --max-retries more when the CLI's OWN payload
     # says it died on a transient infra error (#430). Each attempt re-invokes the SAME cmd

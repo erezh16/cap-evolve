@@ -425,16 +425,26 @@ def main(argv=None) -> int:
                         "the row's json_flag contains --output-format)")
     p.add_argument("--budget", type=int, default=None,
                    help="per-iteration cap rendered into the registry row's budget_flag "
-                        "(e.g. claude-code → --max-turns N); ignored if the row has none")
+                        "(e.g. claude-code → --max-turns N); ignored if the row has none. "
+                        "ACP rows: a tool-call cap enforced with session/cancel")
     p.add_argument("--usd-budget", type=float, default=None,
                    help="per-iteration USD cap rendered into the row's usd_budget_flag "
                         "(e.g. claude-code → --max-budget-usd N), enforced by the optimizer "
-                        "CLI itself; ignored if the row has none (e.g. ibm-bob)")
+                        "CLI itself; ignored if the row has none (e.g. ibm-bob). ACP rows: "
+                        "cancelled when the agent's running usage_update cost reaches it")
     p.add_argument("--transcript", default=os.environ.get("CAPEVOLVE_OPTIMIZER_TRANSCRIPT"),
                    help="write the agent CLI's FULL output here (secret values redacted). "
                         "When the registry row has a transcript_flag it is used instead of "
                         "json_flag, so the record contains every turn and tool call rather "
                         "than only the final result object")
+    p.add_argument("--timeout", type=float, default=None,
+                   help="ACP rows: cancel the turn (session/cancel, then a grace period, then "
+                        "kill) after this many seconds. Default none. CLI rows ignore it")
+    p.add_argument("--price-in", type=float, default=None,
+                   help="ACP rows: USD per million input tokens, used to price usage when the "
+                        "agent reports no cost (0 allowed). Overrides the row's acp_price_in")
+    p.add_argument("--price-out", type=float, default=None,
+                   help="ACP rows: USD per million output tokens (see --price-in)")
     p.add_argument("--list", action="store_true", help="list known optimizers and exit")
     args = p.parse_args(argv)
 

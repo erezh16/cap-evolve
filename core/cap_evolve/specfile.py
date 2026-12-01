@@ -915,7 +915,9 @@ def spec_for_run(run_dir, project: Path | None = None, *, warn: bool = True) -> 
 # Numeric spec keys the run/estimate/doctor code reads, and the kind each must be.
 _SPEC_INT_KEYS = ("max_iterations", "max_metric_calls", "num_trials", "stall", "workers",
                   "split_seed")
-_SPEC_FLOAT_KEYS = ("max_usd", "max_optimizer_usd", "split_train", "split_val", "split_test")
+_SPEC_FLOAT_KEYS = ("max_usd", "max_optimizer_usd", "split_train", "split_val", "split_test",
+                    # Optimizer token prices, USD per MTok (0 allowed: RITS / self-hosted).
+                    "optimizer_price_in", "optimizer_price_out")
 #: Keys where a negative value is fine: any whole number is a valid ``random.Random`` seed.
 _SPEC_SIGNED_KEYS = ("split_seed",)
 

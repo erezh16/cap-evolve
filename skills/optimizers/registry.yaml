@@ -278,7 +278,9 @@ acp-generic:
 acp-claude:
   # Claude through @agentclientprotocol/claude-agent-acp (Claude Agent SDK). Pinned: install
   # with npm, never via npx (npx needs the network at run time and defeats the PATH check).
-  # maxTurns passes --budget natively; disallowedTools Monitor mirrors the claude-code row (#431).
+  # maxTurns / maxBudgetUsd pass --budget / --usd-budget natively to the Claude Agent SDK (the
+  # adapter reports cost only at the END of a turn, so a client-side $ cap could not act
+  # mid-turn); disallowedTools Monitor mirrors the claude-code row (#431).
   transport: "acp"
   acp_command: "claude-agent-acp"
   env_keys: "ANTHROPIC_API_KEY,ANTHROPIC_AUTH_TOKEN"
@@ -286,7 +288,7 @@ acp-claude:
   auth_notes: "Logged-in Claude Code, ANTHROPIC_API_KEY, or ANTHROPIC_BASE_URL + ANTHROPIC_AUTH_TOKEN for a gateway."
   acp_mode: "bypassPermissions"
   acp_model_env: "ANTHROPIC_MODEL"
-  acp_session_meta: '{"claudeCode":{"options":{"maxTurns":"{budget}","disallowedTools":["Monitor"]}}}'
+  acp_session_meta: '{"claudeCode":{"options":{"maxTurns":"{budget}","maxBudgetUsd":"{usd}","disallowedTools":["Monitor"]}}}'
   offline: "false"
   skills_dir: ".claude/skills"
   instructions_file: "CLAUDE.md"

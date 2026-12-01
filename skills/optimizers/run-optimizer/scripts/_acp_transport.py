@@ -16,6 +16,7 @@ Exit codes (D2): 0 for a turn that ended with any stopReason; 1 for a JSON-RPC e
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import shutil
@@ -41,6 +42,19 @@ _SUBTYPE = {"end_turn": "success", "max_turn_requests": "error_max_turns",
 #: D3: why WE cancelled → subtype (overrides the plain "cancelled" mapping).
 _CANCEL_SUBTYPE = {"turns": "error_max_turns", "usd": "error_max_budget_usd",
                    "timeout": "error_timeout"}
+
+#: A native per-session limit the client PASSED to the agent (``acp_session_meta``) that the
+#: agent reports as a JSON-RPC error rather than a stopReason. claude-agent-acp 0.113.0 answers
+#: an SDK ``maxBudgetUsd`` / ``maxTurns`` hit with error -32603 "Internal error: Reached maximum
+#: budget ($X)" / "… Reached maximum number of turns (N)" (verified 2026-12-01). That is a cap
+#: we imposed, not an agent failure: it maps like our own cancellations (is_error false, exit 0)
+#: so the loop evaluates the partial edit, and host.py never retries or calls it a crash.
+_NATIVE_LIMITS = (
+    (re.compile(r"reached maximum budget|max(imum)?[ _-]budget[ _-]usd|budget[ _]exhausted", re.I),
+     "error_max_budget_usd", "max_budget_usd"),
+    (re.compile(r"reached maximum number of turns|error_max_turns", re.I),
+     "error_max_turns", "max_turn_requests"),
+)
 
 
 class SetupError(Exception):
@@ -189,9 +203,14 @@ def map_stop(turn: TurnResult | None, *, exited: bool = False) -> dict:
         message = str(turn.error.get("message") or "")
         data = turn.error.get("data")
         blob = message + " " + (json.dumps(data) if data is not None else "")
-        stop.update(subtype="error_during_execution", stop_reason=None, is_error=True,
-                    terminal_reason="api_error" if _TRANSIENT.search(blob) else "agent_error",
-                    error=message[:500])
+        native = next(((sub, why) for pat, sub, why in _NATIVE_LIMITS if pat.search(blob)), None)
+        if native is not None:
+            stop.update(subtype=native[0], stop_reason=native[1], is_error=False,
+                        terminal_reason=None, error=message[:500])
+        else:
+            stop.update(subtype="error_during_execution", stop_reason=None, is_error=True,
+                        terminal_reason="api_error" if _TRANSIENT.search(blob) else "agent_error",
+                        error=message[:500])
     else:
         reason = turn.stop_reason
         stop.update(subtype=_SUBTYPE.get(str(reason), "error_during_execution"),
@@ -227,9 +246,21 @@ def usage_tokens(usage: dict) -> dict:
             "cache_read_tokens": cr, "cache_creation_tokens": cw}
 
 
-def cost_block(turn: TurnResult | None) -> dict:
-    """D4: the agent's own running cost, else unknown (pricing comes with the flags that
-    configure it). ``tokens`` is never 0 for tokens that were spent but not reported."""
+def _price(value) -> float | None:
+    try:
+        return float(value) if value is not None and str(value).strip() != "" else None
+    except (TypeError, ValueError):
+        return None
+
+
+def cost_block(turn: TurnResult | None, *, price_in=None, price_out=None,
+               models: tuple = ()) -> dict:
+    """D4, in order of preference: the agent's own running cost (``usage_update.cost``); else
+    the prompt-response tokens priced at an explicit price (``price_in``/``price_out`` USD per
+    million tokens; 0 is a valid price), or at ``cap_evolve.pricing``'s list price for the
+    first of ``models`` it knows; else unknown. ``tokens`` is never 0 for spend that was not
+    reported: a cancelled turn's response carries no usage, so its tokens stay ``None``.
+    """
     usage = turn.usage if turn is not None else {}
     tok = usage_tokens(usage)
     block = {"total_cost_usd": None, "tokens": tok["tokens"],
@@ -238,14 +269,71 @@ def cost_block(turn: TurnResult | None) -> dict:
     if turn is not None and turn.cost_usd is not None:
         block.update(total_cost_usd=round(float(turn.cost_usd), 6), source="acp_usage_update")
         return block
+    pin, pout = _price(price_in), _price(price_out)
+    explicit = pin is not None or pout is not None
+    has_split = tok["input"] is not None or tok["output"] is not None
+    cancelled_unreported = turn is not None and turn.cancelled_by is not None and not usage
+    if explicit:
+        missing = [n for n, v in (("price_in", pin), ("price_out", pout)) if v is None]
+        pin, pout = pin or 0.0, pout or 0.0
+        if usage and has_split:
+            usd = ((tok["input"] or 0) * pin + (tok["cache_read_tokens"] or 0) * 0.1 * pin
+                   + (tok["cache_creation_tokens"] or 0) * 1.25 * pin
+                   + (tok["output"] or 0) * pout) / 1_000_000.0
+            note = (f"estimate: reported tokens priced at the configured ${pin:g}/${pout:g} "
+                    "per MTok (in/out; cache read 0.1x, cache write 1.25x of in)")
+            if missing:
+                note += f"; {' and '.join(missing)} not configured, counted as 0"
+            block.update(total_cost_usd=round(usd, 6), source="priced_tokens", note=note)
+            return block
+        if pin == 0.0 and pout == 0.0:
+            # A known-zero price: the cost is 0 whatever was spent, even if unreported.
+            block.update(total_cost_usd=0.0, source="priced_tokens",
+                         note="configured price is 0, so the cost is 0.0"
+                              + ("; the turn was cancelled before the agent reported tokens"
+                                 if cancelled_unreported else ""))
+            if cancelled_unreported:
+                block["tokens"] = None
+            return block
+    elif usage and has_split:
+        from cap_evolve import pricing
+        for model in models:
+            usd = pricing.token_cost(model, tok["input"] or 0, tok["output"] or 0,
+                                     tok["cache_read_tokens"] or 0,
+                                     tok["cache_creation_tokens"] or 0)
+            if usd is not None:
+                block.update(total_cost_usd=round(usd, 6), source="priced_tokens",
+                             note=f"estimate: reported tokens priced at cap_evolve.pricing's list "
+                                  f"price for {model!r} (verified {pricing.PRICING_VERIFIED})")
+                return block
     block["source"] = "none"
-    if turn is not None and turn.cancelled_by is not None and not usage:
+    if cancelled_unreported:
         block["note"] = ("turn cancelled before the agent reported usage; its spend is unknown "
                          "(max_optimizer_usd is inert for this optimizer)")
     else:
         block["note"] = ("the agent reported no cost (no usage_update.cost) and no price is "
-                         "configured; max_optimizer_usd is inert for this optimizer")
+                         "configured or known for its model; max_optimizer_usd is inert for "
+                         "this optimizer (set optimizer_price_in/optimizer_price_out, 0 allowed)")
     return block
+
+
+def tool_call_cap(row: dict, budget) -> tuple[int | None, str | None]:
+    """D5: the tool-call cap for ``--budget N`` turns, and how it was derived.
+
+    ACP has no turn counter; the observable unit is a distinct tool call, and one assistant
+    turn may issue several, so a tool-call cap is stricter than a turn cap. A row that passes
+    the budget natively (``acp_session_meta`` with ``"{budget}"``) lets the agent enforce N
+    turns exactly, and the client only backstops at ``5·N``; otherwise the client cancels past
+    ``N · acp_turn_factor`` (default 2).
+    """
+    if budget is None:
+        return None, None
+    n = int(budget)
+    if meta_has_placeholder(row.get("acp_session_meta"), "{budget}"):
+        return 5 * n, "native_backstop"
+    factor = _price(row.get("acp_turn_factor"))
+    factor = 2.0 if factor is None or factor <= 0 else factor
+    return int(math.ceil(n * factor)), "turn_factor"
 
 
 # ---- the run ---------------------------------------------------------------------------
@@ -344,19 +432,47 @@ def run_acp(args, row: dict, *, name: str, workdir: str, prompt_path: Path, prom
             return _setup_fail(session, result, acp_info, f"ACP setup failed: {e}", {},
                                transcript, redact)
 
+        cap, cap_source = tool_call_cap(row, args.budget)
+        acp_info["tool_call_cap"] = cap
+        acp_info["tool_call_cap_source"] = cap_source
+        timeout = getattr(args, "timeout", None)
         try:
-            turn = session.prompt(prompt_text)
+            turn = session.prompt(prompt_text, max_tool_calls=cap, max_usd=args.usd_budget,
+                                  timeout=timeout)
         except AcpAgentExited as e:
             exited = True
             turn = getattr(e, "partial", None)
             result["error"] = f"agent exited mid-turn (returncode {e.returncode})"
-        if exited or (turn is not None and turn.error is not None):
-            returncode = 1
-
         stop = map_stop(turn, exited=exited)
-        cost = cost_block(turn)
+        # 1 only for a real failure: a native limit the agent reports as an error is a cap we
+        # imposed (is_error false), like our own cancellations.
+        if exited or (turn is not None and turn.error is not None and stop.get("is_error")):
+            returncode = 1
+        price_in = args.price_in if getattr(args, "price_in", None) is not None else row.get("acp_price_in")
+        price_out = args.price_out if getattr(args, "price_out", None) is not None else row.get("acp_price_out")
+        models = tuple(m for m in (args.model, acp_info.get("model")) if m)
+        cost = cost_block(turn, price_in=price_in, price_out=price_out, models=models)
         if cost["source"] == "none":
             print(f"warning: run-optimizer: {name}: {cost['note']}", file=sys.stderr, flush=True)
+        if args.usd_budget is not None and (turn is None or turn.cost_usd is None):
+            # Only usage_update.cost gives a RUNNING cost; without it a mid-turn $ cap is
+            # impossible, and only the cumulative max_optimizer_usd (checked by the harness
+            # between iterations, from the priced cost) still bounds spend.
+            print(f"warning: run-optimizer: {name}: --usd-budget {args.usd_budget:g} is inert for "
+                  "this optimizer: the agent reports no running cost (usage_update.cost), so a "
+                  "per-iteration $ cap cannot be enforced; rely on max_optimizer_usd",
+                  file=sys.stderr, flush=True)
+            acp_info["usd_cap_inert"] = True
+        elif (args.usd_budget is not None and turn is not None and turn.cost_updates <= 1
+              and turn.cancelled_by is None and (turn.cost_usd or 0) > float(args.usd_budget)
+              and not meta_has_placeholder(row.get("acp_session_meta"), "{usd}")):
+            # The agent reported cost, but only once at the end of the turn: there was no
+            # running figure for the client-side cap to act on.
+            print(f"warning: run-optimizer: {name}: the agent reported its cost only at the end "
+                  f"of the turn (${turn.cost_usd:.4f}), so --usd-budget {args.usd_budget:g} could "
+                  "not stop it mid-turn; pass the cap natively (acp_session_meta \"{usd}\") or "
+                  "rely on max_optimizer_usd", file=sys.stderr, flush=True)
+            acp_info["usd_cap_end_of_turn_only"] = True
         if turn is not None:
             acp_info.update(stop_reason=turn.stop_reason, cancelled_by=turn.cancelled_by,
                             tool_calls=turn.tool_calls,

@@ -1,8 +1,8 @@
 # ACP transport (`transport: acp` rows)
 
 **Contents:** [How it runs](#how-it-runs) · [Stop mapping](#stop-mapping) ·
-[Cost](#cost) · [Model selection](#model-selection) · [Transcript](#transcript) ·
-[Caveats from real agents](#caveats-from-real-agents)
+[Cost](#cost) · [Budgets](#budgets-per-iteration) · [Model selection](#model-selection) ·
+[Transcript](#transcript) · [Caveats from real agents](#caveats-from-real-agents)
 
 A registry row with `transport: acp` names an agent that speaks the
 [Agent Client Protocol](https://agentclientprotocol.com) (JSON-RPC 2.0 over stdio). run-optimizer
@@ -42,6 +42,20 @@ them, and unknown extensions such as `_auth/status_update`) gets JSON-RPC `-3260
 | `refusal` | `error_refusal` | `refusal` | false | — |
 | JSON-RPC error that looks transient (429/5xx, rate limit, overloaded, timeout, connection reset/refused, DNS) | `error_during_execution` | — | true | `api_error` (host.py retries it) |
 | any other JSON-RPC error, or the agent exited mid-turn | `error_during_execution` | — | true | `agent_error` |
+| cancelled by our tool-call cap (`--budget`) | `error_max_turns` | `cancelled` | false | — |
+| cancelled by our USD cap (`--usd-budget`) | `error_max_budget_usd` | `cancelled` | false | — |
+| cancelled by our timeout (`--timeout`) | `error_timeout` | `cancelled` | false | — |
+
+A native limit the row passed to the agent (`acp_session_meta`) that the agent reports as a
+JSON-RPC error instead of a stopReason (claude-agent-acp: "Reached maximum budget ($X)",
+"Reached maximum number of turns (N)") maps to `error_max_budget_usd` / `error_max_turns` with
+`is_error: false` and exit 0, like a cancellation we caused.
+
+If the agent ignores `session/cancel` and is killed after the grace period, the subtype is
+still the cause of the cancel, with `is_error: false` and `terminal_reason: "cancel_ignored"`:
+a kill cap-evolve caused is not an agent crash and is never retried. Budget cancellations exit
+**0**, deliberately unlike the Claude CLI's non-zero exit on `--max-budget-usd`: the loop then
+evaluates whatever partial edit the agent made, which is what a per-iteration cap is for.
 
 `stop.num_turns` is the number of distinct tool calls. Permission requests cap-evolve rejected
 appear in `stop.permission_denials` as `{tool_name, tool_input, kind, reason}`.
@@ -51,12 +65,41 @@ appear in `stop.permission_denials` as `{tool_name, tool_input, kind, reason}`.
 In order of preference (`cost.source`):
 
 1. `acp_usage_update`: the last `usage_update.cost` in USD (cumulative for the session).
-2. `none`: `total_cost_usd: null`, a note that `max_optimizer_usd` is inert for this optimizer,
+2. `priced_tokens`: the prompt response's tokens priced, an **estimate** (`cost.note` says so).
+   With an explicit price, `--price-in/--price-out` (from the spec's
+   `optimizer_price_in/optimizer_price_out`) or else the row's `acp_price_in/acp_price_out`,
+   USD per million tokens: `(input·in + cachedRead·0.1·in + cachedWrite·1.25·in + output·out)/1e6`.
+   **0 is a valid price** (RITS, self-hosted) and yields `0.0`. Without one,
+   `cap_evolve.pricing`'s list price for the model, if it knows the model.
+3. `none`: `total_cost_usd: null`, a note that `max_optimizer_usd` is inert for this optimizer,
    and one `warning:` line on stderr.
 
 `tokens` is the prompt response's `totalTokens`, else input + output + cachedRead + cachedWrite.
 A cancelled turn's response carries zero usage, so its tokens are reported as `null`, never 0.
 **Never read `usage_update.used` as tokens**: it is context-window occupancy.
+
+## Budgets (per iteration)
+
+ACP has no turn counter or budget, so cap-evolve enforces them client-side with
+`session/cancel`, then waits `CAPEVOLVE_ACP_CANCEL_GRACE` seconds (default 30) for the turn to
+end before killing the agent. The caps are **soft**: a model call already in flight can
+overshoot slightly. The Claude CLI row's native `--max-budget-usd` stays available when an exact
+cap matters, and the cumulative `max_optimizer_usd` (checked by the harness between iterations)
+is the hard stop.
+
+- `--budget N` (from `optimizer_max_turns`): the observable unit is a distinct tool call, and one
+  assistant turn can issue several, so a tool-call cap is stricter than a turn cap. A row that
+  passes the budget natively (`acp-claude`: `maxTurns` in `acp_session_meta`) has the agent
+  enforce N turns exactly, and the client only backstops at `5·N` tool calls; any other row is
+  cancelled past `N · acp_turn_factor` tool calls (default 2). The cap used is reported as
+  `acp.tool_call_cap` (and `acp.tool_call_cap_source`).
+- `--usd-budget X` (from `optimizer_usd_per_iter`): passed natively when the row's
+  `acp_session_meta` has `"{usd}"` (`acp-claude`: `maxBudgetUsd`), and in any case cancelled
+  once the running `usage_update.cost` reaches X. Only agents that stream cost DURING the turn
+  have a running figure. For an agent that reports no cost the cap is **inert** (one `warning:`
+  line, `acp.usd_cap_inert: true`); for one that reports cost only at the end of the turn, a
+  non-native cap cannot act mid-turn (a warning, `acp.usd_cap_end_of_turn_only: true`).
+- `--timeout S`: cancelled after S seconds. Default none: a host-mode turn may run for hours.
 
 ## Model selection
 
@@ -81,8 +124,13 @@ on it unchanged. The agent's stderr goes to `PATH.stderr`.
 
 Probed 2026-11-30 (claude-agent-acp 0.113.0, opencode 1.19.6):
 
-- **Cost is not universal.** claude-agent-acp streams `usage_update.cost`; opencode does not
-  report cost at all, so its cost is unknown unless a price is configured.
+- **Cost is not universal.** claude-agent-acp reports `usage_update.cost`, but only at the end
+  of a turn (its mid-turn `usage_update`s carry no cost); opencode does not
+  report cost at all, so its cost is unknown unless a price is configured (on RITS, configure
+  `optimizer_price_in: 0` / `optimizer_price_out: 0`).
+- **A cancelled turn's response carries zero usage.** With a streamed cost, the last value
+  before the cancel is the true cost; without one, the cancelled turn's spend is reported as
+  unknown (`null`), never as 0, unless the configured price is a known 0.
 - **Agents in their default unattended modes do not ask permission.** The permission policy is
   a guard for agents and modes that do ask; it is not a guarantee. The honesty guarantees
   (sealed test split, val-only gate) live in `cap_evolve` itself.

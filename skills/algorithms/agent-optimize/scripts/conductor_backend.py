@@ -309,6 +309,11 @@ class RealBackend(P2Port, conductor.Backend):
             cmd += ["--usd-budget", f"{usd:g}"]         # the CLI's own hard stop; the conductor's token kill is the backstop
         if self.spec.get("optimizer_model"):
             cmd += ["--model", str(self.spec["optimizer_model"])]
+        # Token prices for agents that report tokens but no cost (ACP rows, e.g. opencode);
+        # 0 is a real price, so only an absent key is skipped. CLI rows ignore the flags.
+        for key, flag in (("optimizer_price_in", "--price-in"), ("optimizer_price_out", "--price-out")):
+            if self.spec.get(key) not in (None, ""):
+                cmd += [flag, str(float(self.spec[key]))]
         return self._spawn(job, cmd)
 
     def _valid_clusters(self) -> list:

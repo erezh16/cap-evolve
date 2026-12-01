@@ -1126,6 +1126,7 @@ _CONFIG_KEY_GROUPS = {
     "algorithm_skill": "Algorithm & optimizer", "optimizer_skill": "Algorithm & optimizer",
     "optimizer_model": "Algorithm & optimizer", "optimizer_max_turns": "Algorithm & optimizer",
     "optimizer_usd_per_iter": "Algorithm & optimizer",
+    "optimizer_price_in": "Algorithm & optimizer", "optimizer_price_out": "Algorithm & optimizer",
     "optimizer_instructions_file": "Algorithm & optimizer",
     "orchestration_mode": "Algorithm & optimizer", "stop_condition": "Algorithm & optimizer",
     "target_model": "Algorithm & optimizer", "target_profile_file": "Algorithm & optimizer",

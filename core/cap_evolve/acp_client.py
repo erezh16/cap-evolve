@@ -115,6 +115,10 @@ class TurnResult:
     text: str = ""
     #: Every session/update kind seen this turn, with counts (diagnostics).
     update_kinds: dict = field(default_factory=dict)
+    #: usage_update notifications that carried a USD cost this turn. 0 or 1 means the agent
+    #: had no RUNNING cost a mid-turn $ cap could act on (claude-agent-acp 0.113.0 reports its
+    #: cost once, at the end of the turn).
+    cost_updates: int = 0
 
 
 def _allow_all(_request: dict) -> tuple[str, str | None]:
@@ -188,6 +192,7 @@ class AcpSession:
         self._text: list[str] = []
         self._perms: list[dict] = []
         self._kinds: dict[str, int] = {}
+        self._cost_updates = 0
         self._cancel_sent = False
         self.last_activity = time.time()
 
@@ -329,6 +334,7 @@ class AcpSession:
             self._text = []
             self._perms = []
             self._kinds = {}
+            self._cost_updates = 0
             self._cancel_sent = False
         t0 = time.time()
         rid, slot = self._send_request("session/prompt", {
@@ -386,6 +392,7 @@ class AcpSession:
             text_out = "".join(self._text)
             perms = list(self._perms)
             kinds = dict(self._kinds)
+            cost_updates = self._cost_updates
         self._end_turn()
         stop_reason, error, usage = None, None, {}
         if msg is not None:
@@ -404,7 +411,8 @@ class AcpSession:
         return TurnResult(stop_reason=stop_reason, cancelled_by=cancelled_by, error=error,
                           usage=usage, cost_usd=cost, tool_calls=tool_calls,
                           permission_requests=perms, seconds=seconds,
-                          cancel_ignored=cancel_ignored, text=text_out, update_kinds=kinds)
+                          cancel_ignored=cancel_ignored, text=text_out, update_kinds=kinds,
+                          cost_updates=cost_updates)
 
     def _snapshot(self, t0: float, cancelled_by, *, error=None) -> TurnResult:
         with self._state_lock:
@@ -412,7 +420,7 @@ class AcpSession:
                               cost_usd=self._cost, tool_calls=len(self._tool_ids),
                               permission_requests=list(self._perms),
                               seconds=time.time() - t0, text="".join(self._text),
-                              update_kinds=dict(self._kinds))
+                              update_kinds=dict(self._kinds), cost_updates=self._cost_updates)
 
     def cancel(self) -> None:
         """Send ``session/cancel`` (a notification) for the current session."""
@@ -643,6 +651,7 @@ class AcpSession:
                 if isinstance(cost, dict) and str(cost.get("currency") or "").upper() == "USD":
                     try:
                         self._cost = float(cost.get("amount"))
+                        self._cost_updates += 1
                     except (TypeError, ValueError):
                         pass
 

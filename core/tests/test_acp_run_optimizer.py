@@ -101,6 +101,12 @@ def test_no_cost_reports_null_with_a_note_and_a_stderr_warning(tmp_path):
     ({"acp": {"stop_reason": "max_turn_requests"}}, 0, "error_max_turns",
      "max_turn_requests", False, None),
     ({"acp": {"stop_reason": "max_tokens"}}, 0, "error_max_tokens", "max_tokens", False, None),
+    # claude-agent-acp reports a NATIVE limit we passed it (maxBudgetUsd / maxTurns) as a
+    # JSON-RPC error; it is a cap we imposed, so it exits 0 and is not an error.
+    ({"acp": {"error": "Internal error: Reached maximum budget ($0.05)"}}, 0,
+     "error_max_budget_usd", "max_budget_usd", False, None),
+    ({"acp": {"error": "Internal error: Reached maximum number of turns (3)"}}, 0,
+     "error_max_turns", "max_turn_requests", False, None),
 ])
 def test_stop_mapping(tmp_path, script, rc, subtype, stop_reason, is_error, terminal):
     wd = _workdir(tmp_path, {"edits": [EDIT], **script})
@@ -257,6 +263,9 @@ def test_acp_claude_passes_the_turn_budget_natively():
     meta = _registry()["acp-claude"]["acp_session_meta"]
     assert _acp_transport.render_session_meta(meta, budget=12) == {
         "claudeCode": {"options": {"maxTurns": 12, "disallowedTools": ["Monitor"]}}}
+    assert _acp_transport.render_session_meta(meta, budget=12, usd=0.5) == {
+        "claudeCode": {"options": {"maxTurns": 12, "maxBudgetUsd": 0.5,
+                                   "disallowedTools": ["Monitor"]}}}
     assert _acp_transport.render_session_meta(meta) == {
         "claudeCode": {"options": {"disallowedTools": ["Monitor"]}}}
 

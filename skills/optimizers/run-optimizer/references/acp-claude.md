@@ -12,9 +12,16 @@ Claude through [`@agentclientprotocol/claude-agent-acp`](https://www.npmjs.com/p
 - **Model:** `--model` sets `ANTHROPIC_MODEL` before spawn and is matched against the adapter's
   model aliases. A gateway id such as `aws/claude-sonnet-5-5` selects the alias whose
   description names it (`sonnet`).
-- **Budget:** `--budget N` is passed natively as `_meta.claudeCode.options.maxTurns`.
-  `disallowedTools: ["Monitor"]` mirrors the `claude-code` row (#431).
-- **Cost:** reported by the adapter itself (`usage_update.cost`, cumulative USD).
+- **Budgets:** `--budget N` and `--usd-budget X` are passed natively as
+  `_meta.claudeCode.options.maxTurns` / `maxBudgetUsd`, so the Claude Agent SDK enforces them
+  (the client keeps a `5·N` tool-call backstop). The adapter reports a hit as a JSON-RPC error
+  ("Reached maximum budget ($X)" / "Reached maximum number of turns (N)"); cap-evolve maps it to
+  `error_max_budget_usd` / `error_max_turns`, not an agent failure. Like the CLI's
+  `--max-budget-usd`, the dollar cap is checked between model calls, so one call can overshoot
+  it. `disallowedTools: ["Monitor"]` mirrors the `claude-code` row (#431).
+- **Cost:** reported by the adapter itself (`usage_update.cost`, cumulative USD), **once, at
+  the end of the turn** (0.113.0: mid-turn `usage_update`s carry only `used`/`size`). That is
+  why the dollar cap is passed natively rather than enforced from a running cost.
 
 ## Native skills, instructions, and subagents
 
