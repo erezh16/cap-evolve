@@ -667,8 +667,10 @@ def _cmd_run(argv):
                    help="agent mode only: after baseline, drive the agent-optimize loop "
                         "unattended via skills/algorithms/agent-optimize/scripts/host.py "
                         "instead of printing the handoff and returning. Value is the "
-                        "host agent (a row in optimizers/registry.yaml, e.g. claude-code). "
-                        "Opt-in: omit this flag to keep today's handoff-and-return behavior.")
+                        "host agent (a row in optimizers/registry.yaml: a CLI row such as "
+                        "claude-code, or an ACP row such as acp-claude / acp-opencode / "
+                        "acp-generic). Opt-in: omit this flag to keep today's "
+                        "handoff-and-return behavior. CAPEVOLVE_HOST_TIMEOUT bounds the session.")
     p.add_argument("--log-level", choices=("DEBUG", "INFO", "WARNING", "ERROR"), default=None,
                    help="verbose/debug logging for cap_evolve itself (per-task/per-trial "
                         "detail on DEBUG), surfaced in each phase/algorithm subprocess's "
@@ -1573,6 +1575,66 @@ def _optimizer_row(name: str, skills_dir: Path | None) -> dict:
     return row if isinstance(row, dict) else {}
 
 
+def _acp_argv(row: dict, skills_dir) -> list[str]:
+    """An ACP row's launch argv, expanded like run-optimizer's build_command: ``${VAR}``,
+    ``{self_dir}`` (the run-optimizer scripts dir), and ``{model}`` dropped with its flag."""
+    import shlex
+    self_dir = str(Path(skills_dir) / "optimizers" / "run-optimizer" / "scripts") if skills_dir else ""
+    out: list[str] = []
+    for tok in shlex.split(os.path.expandvars(str(row.get("acp_command") or ""))):
+        if tok in ("-m", "--model", "-model", "{model}"):
+            continue
+        out.append(tok.replace("{self_dir}", self_dir))
+    return out
+
+
+def _doctor_acp_handshake(opt: str, row: dict, skills_dir, timeout: float = 20.0) -> tuple:
+    """``(name, status, detail, fix)`` for an ACP optimizer: does it answer ``initialize`` and
+    ``session/new`` within ``timeout`` s, and with what agent version and config options.
+
+    Runs in a throwaway directory, never the project: a doctor check must not leave an agent
+    session behind in the user's tree.
+    """
+    import tempfile
+
+    from .acp_client import AcpAuthRequired, AcpError, AcpSession
+    argv = _acp_argv(row, skills_dir)
+    if not argv:
+        return ("acp-handshake", "fail", f"{opt}: acp_command expands to nothing",
+                f"set the env var its acp_command names ({row.get('acp_command')})")
+    with tempfile.TemporaryDirectory(prefix="capevolve-doctor-acp-") as tmp:
+        session = AcpSession(argv, cwd=tmp, env=dict(os.environ))
+        session.setup_timeout = timeout
+        try:
+            session.start()
+            session.new_session()
+            info = session.agent_info or {}
+            opts = []
+            for o in session.config_options:
+                if isinstance(o, dict):
+                    opts.append(f"{o.get('id')}={o.get('currentValue')}")
+            detail = (f"{opt}: {info.get('name') or '?'} {info.get('version') or ''}".strip()
+                      + f" answered initialize + session/new; config options: "
+                      + (", ".join(opts) or "none"))
+            return ("acp-handshake", "ok", detail, "")
+        except AcpAuthRequired as e:
+            methods = [m.get("id") or m.get("name") for m in e.methods if isinstance(m, dict)]
+            return ("acp-handshake", "fail", f"{opt}: the agent requires authentication "
+                    f"(methods: {methods or 'none'})", str(row.get("auth_notes") or
+                                                           "authenticate the agent first"))
+        except AcpError as e:
+            return ("acp-handshake", "fail",
+                    f"{opt}: no ACP handshake within {timeout:g}s ({e}); stderr: "
+                    f"{session.stderr_tail(400).strip()[-300:] or '(none)'}",
+                    f"run `{' '.join(argv)}` by hand: it must speak ACP on stdio. "
+                    f"{row.get('auth_notes') or ''}".strip())
+        except OSError as e:
+            return ("acp-handshake", "fail", f"{opt}: cannot start {argv[0]!r}: {e}",
+                    str(row.get("install_url") or f"install {argv[0]}"))
+        finally:
+            session.close(grace=2.0)
+
+
 def _doctor_checks(project: Path) -> list[dict]:
     """``[{name, status, detail, fix}]`` — every precondition a run needs.
 
@@ -1703,6 +1765,8 @@ def _doctor_checks(project: Path) -> list[dict]:
                 str(row.get("install_url") or f"install {binary}"))
         else:
             add("optimizer", "ok", f"{opt} ({binary or 'in-process'})")
+            if is_acp:
+                add(*_doctor_acp_handshake(opt, row, skills_dir))
         keys = [k.strip() for k in str(row.get("env_keys") or "").split(",") if k.strip()]
         # In agent mode the coding agent IS the optimizer and no optimizer process is spawned, so
         # its credentials are irrelevant. Warning about them there sends the user to configure a

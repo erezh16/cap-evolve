@@ -136,3 +136,28 @@ def test_doctor_accepts_the_offline_acp_mock(tmp_path, monkeypatch):
     monkeypatch.setenv("CAPEVOLVE_SKILLS_DIR", str(REPO / "skills"))
     rows = {r["name"]: r for r in _doctor_checks(_doctor_project(tmp_path, "acp-mock"))}
     assert rows["optimizer"]["status"] == "ok"
+
+
+def test_doctor_handshakes_with_an_acp_agent(tmp_path, monkeypatch):
+    from cap_evolve.cli import _doctor_checks
+    monkeypatch.setenv("CAPEVOLVE_SKILLS_DIR", str(REPO / "skills"))
+    rows = {r["name"]: r for r in _doctor_checks(_doctor_project(tmp_path, "acp-mock"))}
+    hs = rows["acp-handshake"]
+    assert hs["status"] == "ok"
+    assert "cap-evolve-acp-mock 1.0.0" in hs["detail"] and "model=mock-model" in hs["detail"]
+
+
+def test_doctor_fails_a_command_that_does_not_speak_acp(tmp_path, monkeypatch):
+    """A binary that exists but never answers initialize: a fail row with a fix, in bounded time."""
+    import time
+
+    from cap_evolve.cli import _doctor_acp_handshake
+    t0 = time.time()
+    name, status, detail, fix = _doctor_acp_handshake(
+        "acp-bogus", {"acp_command": "sleep 60"}, REPO / "skills", timeout=2.0)
+    assert time.time() - t0 < 15
+    assert (name, status) == ("acp-handshake", "fail")
+    assert "no ACP handshake within 2s" in detail and "sleep 60" in fix
+    name, status, detail, fix = _doctor_acp_handshake(
+        "acp-bogus", {"acp_command": "false"}, REPO / "skills", timeout=2.0)
+    assert status == "fail"

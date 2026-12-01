@@ -127,6 +127,18 @@ path rules, and `terminal/*` with cwd inside the workdir, output capped at `outp
 the session closes. No probed agent used either when advertised (2026-12-01), so no shipped row
 sets them.
 
+## Hosted agent mode and the conductor
+
+`cap-evolve run --agent-driver <acp row>` (host.py) runs the whole agent-optimize loop as one
+ACP session. The host forwards `--timeout` (or `$CAPEVOLVE_HOST_TIMEOUT`) as a graceful cancel,
+keeping a process kill 120 s later as a backstop. It exports `CAPEVOLVE_RUN_DIR` and
+`CAPEVOLVE_ACP_ALLOWED_ROOTS`: the run and project's common parent is the workdir, plus the
+skills, the legacy loop doc, the interpreter's environment and core. It also raises opencode's
+120 s shell-command default to the same 4 h ceiling Claude gets. The briefing's
+`run_in_background` paragraph appears only for rows with `background_tasks: "true"`. The AO-2
+conductor's proposer jobs run on any row. An ACP job's cost is billed from its transcript's
+result line.
+
 ## Model selection
 
 `--model M` is applied twice. Before spawn, the row's `acp_model_env` (if any) is set to M.

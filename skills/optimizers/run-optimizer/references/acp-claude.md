@@ -27,4 +27,6 @@ Claude through [`@agentclientprotocol/claude-agent-acp`](https://www.npmjs.com/p
 
 Same as `claude-code`: skills in `.claude/skills/<name>/SKILL.md`, always-on instructions in
 `CLAUDE.md`. The shell tool can background commands (`background_tasks: "true"`). Parallel
-subagent fan-out (`parallel`) is **not** declared until it is verified over ACP.
+subagent fan-out (`parallel`) is **not** declared: in the first hosted agent-optimize session
+over ACP (2026-12-01, whose briefing allows fan-out) the agent spawned no subagent, so it is
+unverified.

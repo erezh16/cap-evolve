@@ -144,6 +144,7 @@ claude-code:
   skills_dir: ".claude/skills"
   instructions_file: "CLAUDE.md"
   parallel: "true"   # claude-code supports parallel subagents / worktrees (fan-out per issue)
+  background_tasks: "true"   # its Bash tool can run_in_background (host.py's briefing caps it)
 
 codex:
   command_template: "codex exec --sandbox workspace-write -m {model} {prompt_text}"

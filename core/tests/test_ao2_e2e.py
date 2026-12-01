@@ -137,3 +137,27 @@ def test_supervise_relaunches_a_sigkilled_conductor_and_the_run_still_finishes(t
     state = json.loads((rd / "conductor.json").read_text())
     assert state["finalized"]
     assert not [j for j in state["jobs"].values() if j["state"] in ("queued", "running")]
+
+
+def test_an_acp_proposer_job_books_its_cost_and_registers_its_transcript(tmp_path):
+    """Stage 5 of docs/acp-agent.md: the conductor's one-shot proposer jobs on an ACP row. Every
+    job is a real run-optimizer subprocess speaking ACP to the offline acp-mock agent; its cost
+    (the agent's usage_update) must reach the run's spend through the registered transcript."""
+    spec = _project(tmp_path)
+    spec.write_text(spec.read_text(encoding="utf-8").replace("optimizer_skill: mock",
+                                                             "optimizer_skill: acp-mock"), encoding="utf-8")
+    rc, rd = _run(tmp_path, spec, "acp")
+    assert rc == 0
+    state = json.loads((rd / "conductor.json").read_text())
+    proposals = [j for j in state["jobs"].values() if j["kind"] == "propose" and j["state"] == "done"]
+    assert proposals, state["jobs"]
+    registered = json.loads((rd / "optimizer_sessions.json").read_text())
+    jobs_dir = rd / "conductor_jobs"
+    for j in proposals:
+        tr = jobs_dir / f"{j['id']}.transcript.jsonl"
+        assert str(tr.resolve()) in registered, (tr, registered)
+        last = json.loads(tr.read_text().strip().splitlines()[-1])
+        assert last["type"] == "result" and last["acp"] is True and last["total_cost_usd"] > 0
+    spent = json.loads((rd / "state.json").read_text())["spent"]
+    assert spent["optimizer_usd"] >= 0.0123 * len(proposals) - 1e-9, spent
+    assert (rd / "final.json").exists()

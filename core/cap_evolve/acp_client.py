@@ -164,6 +164,8 @@ class AcpSession:
         self.client_terminal = bool(client_terminal)
         self.policy: Callable[[dict], tuple[str, str | None]] = policy or _allow_all
         self.stderr_sink = stderr_sink
+        #: Per-request timeout for the handshake and option calls (``cap-evolve doctor`` lowers it).
+        self.setup_timeout = SETUP_TIMEOUT
 
         self.proc: subprocess.Popen | None = None
         self.agent_info: dict = {}
@@ -248,7 +250,8 @@ class AcpSession:
                 "terminal": self.client_terminal}
         res = self.request("initialize", {"protocolVersion": PROTOCOL_VERSION,
                                           "clientCapabilities": caps,
-                                          "clientInfo": {"name": "cap-evolve", "version": "1"}})
+                                          "clientInfo": {"name": "cap-evolve", "version": "1"}},
+                           timeout=self.setup_timeout)
         res = res if isinstance(res, dict) else {}
         self.agent_info = res.get("agentInfo") or {}
         self.agent_capabilities = res.get("agentCapabilities") or {}
@@ -264,7 +267,7 @@ class AcpSession:
         if meta:
             params["_meta"] = meta
         try:
-            res = self.request("session/new", params)
+            res = self.request("session/new", params, timeout=self.setup_timeout)
         except AcpAgentExited:
             raise
         except AcpError as e:
@@ -304,14 +307,15 @@ class AcpSession:
         if opt is not None:
             res = self.request("session/set_config_option",
                                {"sessionId": self.session_id, "configId": opt.get("id"),
-                                "value": value})
+                                "value": value}, timeout=self.setup_timeout)
             if isinstance(res, dict) and isinstance(res.get("configOptions"), list):
                 self.config_options = list(res["configOptions"])
             else:
                 opt["currentValue"] = value
             return res
         if category_or_id == "mode" and self.modes:
-            res = self.request("session/set_mode", {"sessionId": self.session_id, "modeId": value})
+            res = self.request("session/set_mode", {"sessionId": self.session_id, "modeId": value},
+                               timeout=self.setup_timeout)
             if isinstance(self.modes, dict):
                 self.modes["currentModeId"] = value
             return res

@@ -279,6 +279,11 @@ def _mass_kill_events(transcript_path: Path, *, cap: int = _BACKGROUND_CONCURREN
 # (spreadsheetbench full: one Docker container per task x trials), while still bounding a
 # genuinely hung command instead of waiting forever.
 BASH_TIMEOUT_MS = 4 * 60 * 60 * 1000
+
+#: Seconds past --timeout before the host kills an ACP row's run-optimizer process: the ACP
+#: transport cancels at --timeout and waits CAPEVOLVE_ACP_CANCEL_GRACE (30 s by default) for
+#: the agent to stop, so this leaves room for that and the payload.
+_ACP_TIMEOUT_BACKSTOP_S = 120
 #: How often, while a CLI invocation is in flight, host.py touches ``host/heartbeat.json``.
 #: ``watchdog.py`` treats anything older than a few multiples of this as evidence the
 #: process died rather than just being between writes.
@@ -563,9 +568,42 @@ def _new_engine_briefing(text: str, spec: dict) -> str:
     return text.replace("measure.py", "act.py finalize")
 
 
+def _background_block(background_tasks: bool, hours) -> str:
+    """The Unattended section's paragraph on backgrounded work, per the host agent's tools.
+
+    Claude Code's shell tool can background a command (`run_in_background`) and its session
+    kills them in bulk past a concurrency ceiling, so a row with ``background_tasks: "true"``
+    gets the measured cap and the raised Bash ceiling. An agent without that tool gets the
+    plain rule: every command finishes in the foreground of the turn that ran it.
+    """
+    if background_tasks:
+        return f"""   **Cap concurrent background Bash calls at {_BACKGROUND_CONCURRENCY_CAP}, for any purpose.** Diagnosis fanning out
+   across several failure clusters, a screen batch, a backgrounded eval — whatever put it
+   there, never have more than {_BACKGROUND_CONCURRENCY_CAP} `run_in_background` Bash calls in flight at the same time.
+   This is not advisory housekeeping: a real run's transcript showed 5 simultaneous
+   background tasks (a diagnose fan-out, one per failure cluster) whose `task_updated`/
+   `task_notification` events were ALL stamped `killed`/`stopped` at the identical millisecond
+   — a session-level ceiling on concurrent background tasks evicting everything
+   backgrounded at once, not a per-task timeout and not the network. When it fires, the
+   whole round's diagnostic work is destroyed and the run finalizes on `best_id=seed` with
+   real budget still unspent. Before starting background call #{_BACKGROUND_CONCURRENCY_CAP + 1}, `TaskStop` one of the {_BACKGROUND_CONCURRENCY_CAP}
+   already running or wait for one to finish first.
+
+   Waiting is safe: one Bash call may run for {hours} hours, a ceiling raised for precisely
+   this reason, so a long eval does not need backgrounding to survive. If something really
+   would outlast that, make it smaller — fewer trials, fewer candidates per round — rather
+   than detaching it."""
+    return f"""   **Run every shell command in the foreground and wait for it to finish** — never start
+   one in the background, behind `&`, `nohup` or `setsid`, or tail a file to watch it. cap-evolve
+   refuses detaching commands when your agent asks permission for them. Waiting is safe: a
+   shell command may run for up to {hours} hours here, so a long eval does not need to be
+   detached to survive. If something really would outlast that, make it smaller — fewer
+   trials, fewer candidates per round — rather than detaching it."""
+
+
 def _briefing(*, run_dir: Path, project: Path, spec: dict, skills: Path,
               rounds: int, workdir: Path, context: dict, arm: str = "",
-              ctx=None) -> str:
+              ctx=None, background_tasks: bool = True) -> str:
     """The driver briefing: the handoff facts, then a pointer to the loop itself.
 
     Deliberately NOT a restatement of the algorithm. SKILL.md is the implementation and the
@@ -772,22 +810,7 @@ Three consequences worth being explicit about:
    result is in your hands, read it, and act on it before that turn ends. Delegate the work,
    never the waiting.
 
-   **Cap concurrent background Bash calls at 2, for any purpose.** Diagnosis fanning out
-   across several failure clusters, a screen batch, a backgrounded eval — whatever put it
-   there, never have more than 2 `run_in_background` Bash calls in flight at the same time.
-   This is not advisory housekeeping: a real run's transcript showed 5 simultaneous
-   background tasks (a diagnose fan-out, one per failure cluster) whose `task_updated`/
-   `task_notification` events were ALL stamped `killed`/`stopped` at the identical millisecond
-   — a session-level ceiling on concurrent background tasks evicting everything
-   backgrounded at once, not a per-task timeout and not the network. When it fires, the
-   whole round's diagnostic work is destroyed and the run finalizes on `best_id=seed` with
-   real budget still unspent. Before starting background call #3, `TaskStop` one of the 2
-   already running or wait for one to finish first.
-
-   Waiting is safe: one Bash call may run for {hours} hours, a ceiling raised for precisely
-   this reason, so a long eval does not need backgrounding to survive. If something really
-   would outlast that, make it smaller — fewer trials, fewer candidates per round — rather
-   than detaching it.
+{_background_block(background_tasks, hours)}
 
    Measured on run 32814848187: the driver backgrounded round 2's full-val gate and ended
    its turn to await a notification. The process exited; the gate finished 14 minutes later
@@ -1079,7 +1102,7 @@ def _child_env() -> dict:
     return env
 
 
-def _agent_env(model: str | None) -> dict:
+def _agent_env(model: str | None, run_dir: Path | None = None) -> dict:
     """The environment the hosted agent runs in — reported so a test can assert it."""
     env = {
         "CAPEVOLVE_SKILLS_DIR": str(SKILLS),
@@ -1087,6 +1110,9 @@ def _agent_env(model: str | None) -> dict:
         # the other as the real limit.
         "BASH_DEFAULT_TIMEOUT_MS": str(BASH_TIMEOUT_MS),
         "BASH_MAX_TIMEOUT_MS": str(BASH_TIMEOUT_MS),
+        # The same ceiling for opencode (acp-opencode), whose shell tool otherwise stops a
+        # command after 120 s — every real eval round would die mid-flight. Inert elsewhere.
+        "OPENCODE_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS": str(BASH_TIMEOUT_MS),
         # THE interpreter, first. An arm's adapter deps are installed into exactly one venv, and
         # `cap-evolve run` uses it — which is why on run 32861747778 the baseline scored 0.44
         # while every candidate eval died `ModuleNotFoundError` on the adapter's own imports:
@@ -1104,9 +1130,38 @@ def _agent_env(model: str | None) -> dict:
         # optimizer tokens/seconds from this session's log (meter.py) instead of leaving null.
         "CAPEVOLVE_HOST_METER": "1",
     }
+    if run_dir is not None:
+        # D6 (docs/acp-agent.md): which run is sealed, for the ACP permission policy and the
+        # sealed-edit hook. The policy confines an ACP agent that asks permission to its
+        # workdir (the run dir and project's common parent) plus these roots: the skills it
+        # runs (`python $A/<helper>.py`), the legacy loop doc the briefing points at when the
+        # new engine is off (LEGACY_DOC, under docs/archive — refusing it left the first real
+        # ACP host run reading around the refusal), the interpreter's environment, and core.
+        env["CAPEVOLVE_RUN_DIR"] = str(Path(run_dir).resolve())
+        roots = [str(SKILLS), str(LEGACY_DOC.parent.resolve()), str(Path(sys.prefix).resolve())]
+        core = os.environ.get("CAPEVOLVE_CORE")
+        if core:
+            roots.append(str(Path(core).resolve()))
+        env["CAPEVOLVE_ACP_ALLOWED_ROOTS"] = os.pathsep.join(dict.fromkeys(roots))
     if model:
         env["CAPEVOLVE_OPTIMIZER_MODEL"] = model
     return env
+
+
+def _agent_row(agent: str) -> dict:
+    """The registry row for the host agent ({} when unknown), via run-optimizer's loader."""
+    try:
+        sys.path.insert(0, str(RUN_OPTIMIZER.parent))
+        import run as _run_optimizer  # run-optimizer/scripts/run.py
+
+        row = (_run_optimizer.load_registry() or {}).get(agent)
+        return row if isinstance(row, dict) else {}
+    except Exception:  # noqa: BLE001 — a missing registry is reported elsewhere
+        return {}
+
+
+def _is_acp(row: dict) -> bool:
+    return str(row.get("transport") or "").strip().lower() == "acp"
 
 
 def main(argv=None) -> int:
@@ -1117,15 +1172,21 @@ def main(argv=None) -> int:
     p.add_argument("--project", required=True, help="project dir (capevolve.yaml, adapters/)")
     p.add_argument("--spec", default=None,
                    help="spec file; defaults to <project>/capevolve.yaml")
-    p.add_argument("--agent", default="claude-code",
-                   help="host agent: a row in optimizers/registry.yaml (default claude-code)")
+    p.add_argument("--agent", default=os.environ.get("CAPEVOLVE_AGENT") or "claude-code",
+                   help="host agent: a row in optimizers/registry.yaml, CLI or ACP (default "
+                        "$CAPEVOLVE_AGENT, else claude-code)")
     p.add_argument("--model", default=None, help="model for the host agent")
     p.add_argument("--budget", type=int, default=None,
                    help="whole-loop turn cap, mapped to the CLI's own budget flag")
     p.add_argument("--usd-budget", type=float, default=None,
                    help="whole-loop $ cap, mapped to the CLI's native flag where it has one")
-    p.add_argument("--timeout", type=float, default=None,
-                   help="wall-clock seconds for the hosted agent (default: none)")
+    p.add_argument("--timeout", type=float,
+                   default=float(os.environ.get("CAPEVOLVE_HOST_TIMEOUT") or 0) or None,
+                   help="wall-clock seconds for the hosted agent (default: "
+                        "$CAPEVOLVE_HOST_TIMEOUT, else none — `cap-evolve run --agent-driver` "
+                        "passes no --timeout, so set the env var there). An ACP row "
+                        "gets it as a graceful session/cancel; the process kill is a backstop "
+                        f"{_ACP_TIMEOUT_BACKSTOP_S}s later")
     p.add_argument("--prompt-only", action="store_true",
                    help="render the briefing and exit without invoking the agent")
     p.add_argument("--seal-only", action="store_true",
@@ -1223,9 +1284,12 @@ def main(argv=None) -> int:
                                            parent_dir=run_dir / "candidates" / "seed")
         except OSError as exc:
             arm_warning = f"could not read {arm_p}: {exc}"
+    agent_row = _agent_row(args.agent)
     briefing = _briefing(run_dir=run_dir, project=project, spec=spec, skills=SKILLS,
                          rounds=rounds, workdir=workdir, context=context, arm=arm_text,
-                         ctx=ctx)
+                         ctx=ctx,
+                         background_tasks=str(agent_row.get("background_tasks") or "")
+                         .strip().lower() == "true")
     prompt_path.write_text(briefing, encoding="utf-8")
     # Also as <workdir>/INSTRUCTIONS.md. Staging writes an always-on CLAUDE.md pointer whose
     # first instruction is "read ./INSTRUCTIONS.md FIRST" — written for the deterministic
@@ -1238,7 +1302,7 @@ def main(argv=None) -> int:
         except OSError as exc:
             context.setdefault("warnings", []).append(f"INSTRUCTIONS.md: {exc}")
 
-    agent_env = _agent_env(args.model)
+    agent_env = _agent_env(args.model, run_dir)
     if args.prompt_only:
         print(json.dumps({"run_dir": str(run_dir), "agent": args.agent,
                           "model": args.model, "prompt_only": True,
@@ -1285,6 +1349,13 @@ def main(argv=None) -> int:
     if args.usd_budget:
         cmd += ["--usd-budget", str(float(args.usd_budget))]
     cmd += _price_args(spec)
+    # An ACP row ends the session gracefully on --timeout (session/cancel, a grace period,
+    # then a kill), so the turn still reports its stop and cost; the subprocess timeout below
+    # stays as a backstop. A CLI row has no graceful stop: the subprocess timeout is all it gets.
+    outer_timeout = args.timeout
+    if args.timeout and _is_acp(agent_row):
+        cmd += ["--timeout", str(float(args.timeout))]
+        outer_timeout = float(args.timeout) + _ACP_TIMEOUT_BACKSTOP_S
 
     # Retry loop: one attempt, plus up to --max-retries more when the CLI's OWN payload
     # says it died on a transient infra error (#430). Each attempt re-invokes the SAME cmd
@@ -1317,7 +1388,7 @@ def main(argv=None) -> int:
                                      daemon=True)
         hb_thread.start()
         try:
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=args.timeout,
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=outer_timeout,
                                   env={**_child_env(), **agent_env})
             timed_out = False
         except subprocess.TimeoutExpired:
@@ -1484,6 +1555,15 @@ def main(argv=None) -> int:
                    "exited before finishing its budget — this is an INFRA FAILURE, not a "
                    "completed search; re-run host.py against the same run_dir rather than "
                    "trusting this as a completed search")
+        elif "max_budget_usd" in reasons:
+            # A cap WE imposed (the run-optimizer --usd-budget the host passed), not a stop the
+            # agent chose: "did not finish and did not run out of turns" would be wrong.
+            fix = ("it hit the per-session dollar cap (host --usd-budget / "
+                   "optimizer_usd_per_iter); raise it, or max_optimizer_usd, or lower the round "
+                   "count")
+        elif "error_timeout" in reasons:
+            fix = ("it hit the host's wall-clock --timeout and was cancelled; raise host "
+                   "--timeout, or lower the round count")
         elif turn_limited:
             fix = ("raise the turn budget (optimizer_max_turns) or lower the round count")
         elif finished_itself:

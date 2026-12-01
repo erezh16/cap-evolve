@@ -11,6 +11,13 @@ Modes (``CAPEVOLVE_OPTIMIZER_COST``): ``window`` (default) = messages since the 
 decision; ``session`` = everything since the run began; ``off`` = legacy (no metering).
 The log format is a Claude Code internal: anything unreadable yields ``None`` (metering
 unavailable), never an exception.
+
+ACP-hosted runs (``cap-evolve run --agent-driver <acp row>``) are metered by
+``skills/algorithms/agent-optimize/scripts/meter.py`` from the host's ACP transcript, not here.
+A REGISTERED ACP transcript (an AO-2 conductor job run on a ``transport: acp`` row) is billed
+here from the synthesised result line run-optimizer writes at its end (``"acp": true``): one
+entry per ACP session, its ``total_cost_usd`` when the agent or a configured price supplied it,
+else its tokens counted as unpriced.
 """
 from __future__ import annotations
 
@@ -169,6 +176,17 @@ def harvest(run_dir, dirs: list[Path], since: float, *, record: bool = True) -> 
                         o = json.loads(line)
                     except ValueError:
                         continue
+                    if o.get("type") == "result" and o.get("acp") is True and o.get("session_id"):
+                        # An ACP job's whole session, from run-optimizer's synthesised result line.
+                        # Keyed by file AND session: one job's transcript is billed once, however
+                        # often it is harvested, and two jobs never collide on an id.
+                        key = f"acp:{path}:{o['session_id']}"
+                        t = o.get("t") if isinstance(o.get("t"), (int, float)) else None
+                        if (t is None or t >= since) and key not in seen:
+                            by_msg[key] = {"acp": True, "usage": o.get("usage") or {},
+                                           "usd": o.get("total_cost_usd"),
+                                           "model": str(o.get("model") or "")}
+                        continue
                     msg = o.get("message") if o.get("type") == "assistant" else None
                     if not (isinstance(msg, dict) and isinstance(msg.get("usage"), dict)
                             and msg.get("id")):
@@ -186,7 +204,10 @@ def harvest(run_dir, dirs: list[Path], since: float, *, record: bool = True) -> 
         model = str(msg.get("model") or "")
         if model == "<synthetic>":
             continue
-        c = token_cost(model, *v)
+        # An ACP session carries its own USD (the agent's usage_update cost, or a configured
+        # price); an unknown one is unpriced, never a silent $0.
+        c = (float(msg["usd"]) if msg.get("usd") is not None else None) if msg.get("acp") \
+            else token_cost(model, *v)
         tokens += sum(v)
         models[model] = models.get(model, 0) + sum(v)
         if c is None:

@@ -1696,3 +1696,149 @@ def test_the_same_task_reported_twice_at_one_instant_counts_once(tmp_path):
 
     assert out.get("background_mass_kills") == [], (
         f"one task's two events at one instant were double-counted as two tasks: {out}")
+
+
+# ---- ACP host agents (docs/acp-agent.md Stage 5) -------------------------------------------
+
+def _acp_stub(tmp_path: Path, stop: dict, *, returncode: int = 0, counter: Path | None = None,
+              argv_log: Path | None = None) -> Path:
+    """A run-optimizer stub that answers with an ACP-shaped payload (transport, acp block)."""
+    payload = {"optimizer": "acp-opencode", "transport": "acp", "cli_present": True,
+               "returncode": returncode, "auth_present": [],
+               "cost": {"total_cost_usd": None, "tokens": 900, "source": "none"},
+               "stop": stop, "acp": {"agent": {"name": "OpenCode", "version": "1.19.6"},
+                                     "tool_calls": stop.get("num_turns", 0)}}
+    stub = tmp_path / "fake_acp_run_optimizer.py"
+    lines = ["import json, sys", "from pathlib import Path"]
+    if counter is not None:
+        lines += [f"c = Path(r'{counter}')", "n = int(c.read_text()) if c.exists() else 0",
+                  "c.write_text(str(n + 1))"]
+    if argv_log is not None:
+        lines += [f"Path(r'{argv_log}').write_text(json.dumps(sys.argv[1:]))"]
+    lines += [f"print(json.dumps({payload!r}))", f"sys.exit({returncode})"]
+    stub.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return stub
+
+
+@pytest.mark.parametrize("stop, needle", [
+    ({"subtype": "error_max_turns", "stop_reason": "cancelled", "num_turns": 61,
+      "is_error": False}, "raise the turn budget"),
+    ({"subtype": "error_max_turns", "stop_reason": "max_turn_requests", "num_turns": 61,
+      "is_error": False}, "raise the turn budget"),
+    ({"subtype": "error_max_budget_usd", "stop_reason": "cancelled", "num_turns": 9,
+      "is_error": False}, "dollar cap"),
+    ({"subtype": "error_max_budget_usd", "stop_reason": "max_budget_usd", "num_turns": 9,
+      "is_error": False}, "dollar cap"),
+    ({"subtype": "error_timeout", "stop_reason": "cancelled", "num_turns": 9,
+      "is_error": False}, "--timeout"),
+    ({"subtype": "success", "stop_reason": "end_turn", "num_turns": 12, "is_error": False},
+     "of its own accord"),
+])
+def test_acp_stop_reasons_get_their_own_advice(tmp_path, stop, needle):
+    """D3 keeps host.py's classification; the caps WE impose get specific advice, not the
+    generic 'did not finish and did not run out of turns'."""
+    project = _project(tmp_path)
+    run_dir = _run_dir(tmp_path)
+    out = _host("--run-dir", str(run_dir.root), "--project", str(project),
+                "--agent", "acp-opencode", "--run-optimizer", str(_acp_stub(tmp_path, stop)),
+                "--max-retries", "0")
+    msg = str(out.get("incomplete") or "")
+    assert needle in msg, msg
+    assert "did not finish and did not run out of turns" not in msg
+    assert "infra failure" not in msg.lower()
+
+
+def test_an_acp_api_error_is_retried_within_max_retries(tmp_path):
+    project = _project(tmp_path)
+    run_dir = _run_dir(tmp_path)
+    counter = tmp_path / "n.txt"
+    stub = _acp_stub(tmp_path, {"subtype": "error_during_execution", "stop_reason": None,
+                                "is_error": True, "terminal_reason": "api_error",
+                                "num_turns": 3}, returncode=1, counter=counter)
+    _host("--run-dir", str(run_dir.root), "--project", str(project),
+          "--agent", "acp-opencode", "--run-optimizer", str(stub), "--max-retries", "2")
+    assert int(counter.read_text()) == 3
+    assert len(_host_events(run_dir, "host_retry")) == 2
+
+
+def test_a_cancel_ignored_kill_is_not_retried(tmp_path):
+    """A kill cap-evolve caused (the agent ignored session/cancel) is not an agent crash."""
+    project = _project(tmp_path)
+    run_dir = _run_dir(tmp_path)
+    counter = tmp_path / "n.txt"
+    stub = _acp_stub(tmp_path, {"subtype": "error_timeout", "stop_reason": "cancelled",
+                                "is_error": False, "terminal_reason": "cancel_ignored",
+                                "num_turns": 3}, counter=counter)
+    out = _host("--run-dir", str(run_dir.root), "--project", str(project),
+                "--agent", "acp-opencode", "--run-optimizer", str(stub), "--max-retries", "2")
+    assert int(counter.read_text()) == 1 and not _host_events(run_dir, "host_retry")
+    assert "--timeout" in str(out.get("incomplete"))
+
+
+def test_the_default_host_agent_comes_from_capevolve_agent(tmp_path, monkeypatch):
+    project = _project(tmp_path)
+    run_dir = _run_dir(tmp_path)
+    p = subprocess.run([sys.executable, str(HOST), "--run-dir", str(run_dir.root),
+                        "--project", str(project), "--prompt-only"],
+                       capture_output=True, text=True,
+                       env={**_env(), "CAPEVOLVE_AGENT": "acp-opencode"})
+    assert p.returncode == 0, p.stderr
+    assert json.loads(p.stdout)["agent"] == "acp-opencode"
+    env = {k: v for k, v in _env().items() if k != "CAPEVOLVE_AGENT"}
+    p = subprocess.run([sys.executable, str(HOST), "--run-dir", str(run_dir.root),
+                        "--project", str(project), "--prompt-only"],
+                       capture_output=True, text=True, env=env)
+    assert json.loads(p.stdout)["agent"] == "claude-code"          # D12: default unchanged
+
+
+def test_the_briefing_backgrounding_paragraph_follows_the_rows_tools(tmp_path):
+    project = _project(tmp_path)
+    run_dir = _run_dir(tmp_path)
+    for agent, has_bg in (("acp-opencode", False), ("acp-claude", True), ("claude-code", True)):
+        out = _host("--run-dir", str(run_dir.root), "--project", str(project),
+                    "--agent", agent, "--prompt-only")
+        body = Path(out["prompt_path"]).read_text(encoding="utf-8")
+        assert ("run_in_background" in body) is has_bg, agent
+        assert ("TaskStop" in body) is has_bg, agent
+        if not has_bg:
+            assert "foreground and wait for it to finish" in body
+
+
+def test_the_hosted_agent_env_names_the_run_and_its_allowed_roots(tmp_path):
+    project = _project(tmp_path)
+    run_dir = _run_dir(tmp_path)
+    out = _host("--run-dir", str(run_dir.root), "--project", str(project),
+                "--agent", "acp-opencode", "--prompt-only")
+    env = out["agent_env"]
+    assert env["CAPEVOLVE_RUN_DIR"] == str(run_dir.root.resolve())
+    roots = env["CAPEVOLVE_ACP_ALLOWED_ROOTS"].split(os.pathsep)
+    assert str((REPO / "skills").resolve()) in roots
+    # the briefing's legacy loop doc (new engine off) must be readable by an agent that asks
+    assert str((REPO / "docs" / "archive" / "agent-optimize-legacy").resolve()) in roots
+    assert int(env["OPENCODE_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS"]) >= 3_600_000
+
+
+def test_an_acp_host_gets_timeout_as_a_graceful_cancel(tmp_path):
+    project = _project(tmp_path)
+    run_dir = _run_dir(tmp_path)
+    for agent, forwarded in (("acp-opencode", True), ("claude-code", False)):
+        argv_log = tmp_path / f"argv-{agent}.json"
+        stub = _acp_stub(tmp_path, {"subtype": "success", "stop_reason": "end_turn",
+                                    "num_turns": 1, "is_error": False}, argv_log=argv_log)
+        _host("--run-dir", str(run_dir.root), "--project", str(project), "--agent", agent,
+              "--run-optimizer", str(stub), "--timeout", "900", "--max-retries", "0")
+        argv = json.loads(argv_log.read_text())
+        assert (("--timeout" in argv) and argv[argv.index("--timeout") + 1] == "900.0") is forwarded, argv
+
+
+def test_cap_evolve_run_without_agent_driver_still_hands_off(tmp_path):
+    """D12: --agent-driver stays explicit; agent mode without it prints the handoff."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from _toy_project import make_toy_project, run_toy, toy_env
+    proj = make_toy_project(tmp_path, algorithm_skill="agent-optimize", orchestration_mode="agent",
+                            optimizer_skill="acp-mock")
+    run = run_toy(proj, toy_env(), timeout=300)
+    assert run.returncode == 0, run.stderr[-2000:]
+    hand = [json.loads(ln) for ln in run.stdout.splitlines() if ln.startswith("{") and '"mode"' in ln]
+    assert hand and hand[-1]["mode"] == "agent"
+    assert not (run.run_dir / "final.json").exists()

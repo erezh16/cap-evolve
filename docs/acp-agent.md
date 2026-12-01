@@ -640,6 +640,17 @@ The final line is a synthesised result object:
 
 That keeps existing transcript readers working: `parse_cost` and `_stop_info` read the result
 object, host.py finds `session_id`, and `_mass_kill_events` simply finds no Claude task events.
+*Stage 5 amendment (conductor billing).* The AO-2 conductor does not book a proposer job's
+dollars from run-optimizer's payload. It registers the job's transcript and lets
+`optimizer_cost.harvest` read it, and `harvest` knew only Claude Code assistant messages, so an
+ACP job would have booked $0. `harvest` now bills a registered ACP transcript from its
+synthesised result line, which carries the model too. That is one entry per transcript and
+session, its `total_cost_usd`, or unpriced tokens when the cost is unknown. The work surfaced
+a pre-existing gap that affects CLI rows as well: in-process conductor verbs never meter, and
+spend was harvested only when the next proposer prompt built a digest, so the LAST proposer
+job's cost was never booked. `RealBackend` now meters right after it registers a job's
+transcript, and once more before finalize.
+
 `meter.py` gains an ACP branch (Stage 5), selected when the init line has `"acp": true`. It
 derives per-checkpoint USD from the **deltas of `usage_update.cost.amount`** between checkpoint
 times. Tokens come only from prompt-response `usage` (available after a turn ends). **Never use
@@ -791,7 +802,7 @@ file is safe to keep in `/tmp`, but never commit it. Real-agent tests read `CAPE
 | 2 | `transport: acp` in run-optimizer, registry rows, transcripts, cost and stop normalisation | ☑ |
 | 3 | Budgets, timeouts, cancellation, model selection, pricing overrides | ☑ |
 | 4 | Permission policy and client-served fs/terminal | ☑ |
-| 5 | Agent-mode host, conductor and metering on ACP | ☐ |
+| 5 | Agent-mode host, conductor and metering on ACP | ☑ |
 | 6 | CI and benchmark wiring for ACP optimizers | ☐ |
 | 7 | Local comparison evidence (no default change) | ☐ |
 | 8 | Interactive pipeline portability (installer, router, docs) | ☐ |

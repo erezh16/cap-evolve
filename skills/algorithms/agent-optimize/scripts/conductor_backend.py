@@ -302,11 +302,19 @@ class RealBackend(P2Port, conductor.Backend):
             (work / "INSTRUCTIONS.md").write_text(body, encoding="utf-8")
         cmd = [act.PY, RUN_OPTIMIZER, "--name", self.optimizer, "--workdir", work, "--prompt", prompt, "--json",
                "--transcript", str(self.transcript(job))]
+        # A CLI row turns these into its own flags (claude-code: --max-turns / --max-budget-usd,
+        # hard stops). An ACP row enforces them through the protocol: the agent's native cap where
+        # the row passes one (acp-claude: maxTurns / maxBudgetUsd), else session/cancel on a
+        # tool-call count or a running usage_update cost (inert, with a warning, for an agent that
+        # reports no running cost). The conductor's token kill is the backstop for a CLI row; an ACP
+        # transcript carries tokens only in its final result line, so for an ACP row that kill
+        # cannot act mid-job and these caps are the bound. Its cost is billed from that line
+        # (optimizer_cost.harvest reads a registered ACP transcript's result line).
         turns = int(self.spec.get("optimizer_max_turns") or 40)
         cmd += ["--budget", str(turns)]
         usd = self.job_usd_cap()
         if usd:
-            cmd += ["--usd-budget", f"{usd:g}"]         # the CLI's own hard stop; the conductor's token kill is the backstop
+            cmd += ["--usd-budget", f"{usd:g}"]
         if self.spec.get("optimizer_model"):
             cmd += ["--model", str(self.spec["optimizer_model"])]
         # Token prices for agents that report tokens but no cost (ACP rows, e.g. opencode);
@@ -420,6 +428,10 @@ class RealBackend(P2Port, conductor.Backend):
             tr = self.transcript(job)
             if tr.exists():                    # bill THIS job's own transcript to the run (idempotent), nothing else
                 optimizer_cost.register(self.run_dir, str(tr))
+                # ...and book it NOW. Spend was otherwise harvested only when the next proposer prompt
+                # built a digest, so the LAST job's cost was never booked, and max_optimizer_usd judged
+                # every job one proposal late. digest.meter is idempotent and locked.
+                digest.meter(self.run_dir)
         return res
 
     def kill(self, job):
@@ -581,6 +593,7 @@ class RealBackend(P2Port, conductor.Backend):
             host._log_eval_abandoned(self.root, d)
 
     def finalize(self, champion):
+        digest.meter(self.run_dir)             # whatever is still unbooked, before the run is sealed
         if self.cfg.p2 and champion != "seed" and not (self.root / "final_estimate.json").exists():
             n = self.final_estimate_trials()
             if n > 0:

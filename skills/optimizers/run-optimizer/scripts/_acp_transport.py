@@ -521,7 +521,8 @@ def run_acp(args, row: dict, *, name: str, workdir: str, prompt_path: Path, prom
                       "output_tokens": _int(usage.get("outputTokens")) or 0,
                       "cache_read_input_tokens": _int(usage.get("cachedReadTokens")) or 0,
                       "cache_creation_input_tokens": _int(usage.get("cachedWriteTokens")) or 0},
-            "session_id": session.session_id, "acp": True, "t": time.time()})
+            "session_id": session.session_id, "model": acp_info.get("model"),
+            "acp": True, "t": time.time()})
         # Redacted, unlike the CLI path's raw tail: the agent's message text can quote an env
         # value it printed, and this payload is persisted by the caller.
         result.update(returncode=returncode, stdout_tail=redact(text[-800:]))

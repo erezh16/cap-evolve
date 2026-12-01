@@ -118,3 +118,61 @@ def test_real_acp_agent_drives_hill_climb_on_toy_calc(tmp_path, case_id):
         "last_stop": {k: last.get(k) for k in ("subtype", "stop_reason", "num_turns",
                                                "terminal_reason")},
         "cost_source": last["cost_source"], "last_cost_usd": last.get("total_cost_usd")}))
+
+
+#: Stage 5: the unattended agent-mode host over ACP, `cap-evolve run --agent-driver <row>`.
+HOST_CASES = {
+    "host-acp-opencode": ("acp-opencode", {"optimizer_price_in": 0, "optimizer_price_out": 0}),
+    "host-acp-claude": ("acp-claude", {}),
+}
+
+
+@pytest.mark.parametrize("case_id", list(HOST_CASES))
+def test_real_acp_agent_hosts_agent_optimize_on_toy_calc(tmp_path, case_id):
+    row, keys = HOST_CASES[case_id]
+    case = _agent(row)
+    if shutil.which(case["binary"]) is None:
+        pytest.skip(f"{case['binary']} not on PATH")
+    if row == "acp-opencode" and not (case.get("config") and os.path.exists(case["config"])
+                                      and os.environ.get("GLM_KEY")):
+        pytest.skip("set CAPEVOLVE_ACP_GLM_CONFIG (an OPENCODE_CONFIG file) and GLM_KEY")
+    proj = make_toy_project(tmp_path, algorithm_skill="agent-optimize", orchestration_mode="agent",
+                            optimizer_skill=row, optimizer_model=case["model"], max_iterations=2,
+                            num_trials=1, optimizer_max_turns=60, **keys)
+    env = toy_env(CAPEVOLVE_HOST_TIMEOUT=1800, **case["env"])
+    for k in _SESSION_VARS:
+        env.pop(k, None)
+    t0 = time.time()
+    run = run_toy(proj, env, extra_args=("--agent-driver", row), timeout=2400)
+    seconds = round(time.time() - t0, 1)
+    keep = os.environ.get("CAPEVOLVE_REAL_ACP_ARTIFACTS")
+    if keep:
+        dest = os.path.join(keep, f"{case_id}-{int(t0)}")
+        shutil.copytree(tmp_path, dest, symlinks=True, dirs_exist_ok=True)
+        with open(os.path.join(dest, "run.stdout"), "w", encoding="utf-8") as f:
+            f.write(run.stdout)
+        with open(os.path.join(dest, "run.stderr"), "w", encoding="utf-8") as f:
+            f.write(run.stderr)
+    assert run.returncode == 0, run.stderr[-4000:]
+    out = json.loads(run.stdout[run.stdout.index("{"):])
+    assert out["agent"] == row and out.get("stop_reason")
+    assert out["sealed"] is True, out
+    if keys.get("optimizer_price_in") == 0:
+        assert out["usd"] == 0.0
+    transcript = run.run_dir / "host" / "transcript.jsonl"
+    lines = transcript_lines(transcript)
+    assert lines and lines[-1]["type"] == "result" and lines[-1]["acp"] is True
+    host_ev = [e for e in run.events() if e.get("kind") == "host"]
+    assert host_ev, "no host event"
+    tools = [((ln.get("params") or {}).get("update") or {}) for ln in lines]
+    titles = [str(u.get("title")) for u in tools if u.get("sessionUpdate") == "tool_call"]
+    spent = run.json("state.json")["spent"]
+    final = run.json("final.json") or {}
+    print("\nREAL-ACP-HOST " + json.dumps({
+        "case": case_id, "row": row, "model": case["model"], "seconds": seconds,
+        "stop_reason": out.get("stop_reason"), "num_turns": out.get("num_turns"),
+        "usd": out.get("usd"), "seal": out.get("seal"), "rounds_booked": spent.get("iterations"),
+        "incomplete": (out.get("incomplete") or "")[:160],
+        "test_reward": (final.get("test") or {}).get("reward"),
+        "subagent_tools": sorted({t for t in titles if t.lower().startswith(("task", "agent"))}),
+        "permission_denials": len(host_ev[-1].get("permission_denials") or [])}))
