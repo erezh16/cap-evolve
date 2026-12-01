@@ -3,14 +3,7 @@
 *Research report, 2026-11-29. Scope: skillberry assets (cap-evolve, skillberry-store,
 skillberry-proxy-agent, rubrica, simulation-harness) combined with cortex and/or moca.*
 
-*Version 2, 2026-12-01.* Main changes, all detailed in [§13](#13-version-history):
-
-- **Skills are delivered through store export, not injected on the wire.** The store's
-  mounted skill directory or MCP replaces wire injection. Cortex becomes the measurement
-  and enforcement layer.
-- **Re-scored use-cases.** UC1 3.95, UC2 3.50, and UC5 3.30 (moca optional).
-- **Kept from the 2026-11-30 revision:** UC2 uses a cortex plugin built on
-  `skillberry_agent_lib`, not the proxy-agent server.
+*Version 3, 2026-12-01. Earlier versions are in git history ([§13](#13-version-history)).*
 
 ---
 
@@ -32,7 +25,7 @@ they help and enforces policy.**
 - Skills are designed to be **chosen by the agent**: only name and description load up
   front, and the body loads on demand
   ([Agent Skills docs](https://platform.claude.com/docs/en/agents-and-tools/agent-skills/overview)).
-  So delivery must go through the agent's skill directory or MCP, not into the model input.
+  So delivery must go through the agent's skill directory or MCP, not the model input.
 - Optimizing a fixed agent's capability layer works:
   - +5-10% on SWE-bench Lite ([Arize](https://arize.com/blog/claude-md-best-practices-learned-from-optimizing-claude-code-with-prompt-learning)).
   - +10.6% ([ACE](https://arxiv.org/abs/2510.04618)).
@@ -42,51 +35,45 @@ they help and enforces policy.**
 
 How the pieces divide the work:
 
-- **skillberry-store** delivers capabilities through its exports: mounted skill directory
-  (vNFS/WebDAV), MCP, or SKILL.md.
-- **cortex** measures use, cost and outcome across Claude Code, Codex, OpenCode, Bob and
-  Pi. It also enforces policy and routes models.
+- **skillberry-store** delivers capabilities through its exports.
+- **cortex** measures, enforces and routes.
 - **moca** isolates execution where that must be enforced.
 - **cap-evolve and rubrica** gate every version on held-out evidence.
 
 | Rank | Use-case | Assets | Score |
 |---|---|---|---|
-| **1** | [**UC1 Measured Skills**](#uc1--measured-skills-eval-gated-capability-delivery-to-coding-agent-fleets): store-delivered, eval-gated capabilities for coding-agent fleets | store, cap-evolve, rubrica + **cortex** | **3.95** |
-| **2** | [**UC3 Proven token-cost reduction**](#uc3--proven-token-cost-reduction-for-coding-agents) with no quality loss | cap-evolve, store + **cortex** | **3.85** |
-| **3** | [**UC4 Trace-to-benchmark flywheel**](#uc4--trace-to-benchmark-improvement-flywheel) | rubrica, sim-harness, cap-evolve, store + **cortex + moca** | **3.75** |
-| 4 | [UC2 Black-box agent enhancement](#uc2--black-box-agent-enhancement-the-proposed-use-case) (proposed case) | agent-lib, store, cap-evolve + **cortex** (+ moca) | 3.50 |
-| 5 | [UC6 Model-migration kit](#uc6--model-migration-and-upgrade-kit) | cap-evolve, rubrica, store + **cortex** | 3.40 |
-| 6 | [UC5 Safe optimization on simulated enterprise systems](#uc5--safe-optimization-against-simulated-enterprise-systems-at-scale) | sim-harness, rubrica, cap-evolve (+ **moca** where isolation must be enforced) | 3.30 |
-| 7 | [UC7 Verified skills](#uc7--verified-skills-ci-and-trust-tier-for-skills) | rubrica, sim-harness, cap-evolve, store + **moca** | 3.20 |
-| 8 | [UC8 Governed autonomy with rehearsal](#uc8--governed-autonomy-with-rehearsal-for-background-agents) | sim-harness, store + **moca + cortex** | 3.15 |
-| 9 | [UC9 Audit evidence pack](#uc9--audit-grade-evidence-pack) | store, cap-evolve, rubrica + **cortex** | 2.90 |
+| **1** | [**UC1 Measured Skills platform**](#uc1--measured-skills-platform-store-delivered-eval-gated-capabilities-for-coding-agent-fleets): store-delivered, eval-gated capabilities for coding-agent fleets, with migration and audit modules | store, cap-evolve, rubrica + **cortex** | **3.95** |
+| **2** | [**UC2 Proven token-cost reduction**](#uc2--proven-token-cost-reduction-for-coding-agents) with no quality loss | cap-evolve, store + **cortex** | **3.85** |
+| **3** | [**UC3 Trace-to-benchmark flywheel**](#uc3--trace-to-benchmark-improvement-flywheel) | rubrica, sim-harness, cap-evolve, store + **cortex + moca** | **3.75** |
+| 4 | [UC4 Verified skills and MCP servers, with admission control](#uc4--verified-skills-and-mcp-servers-with-admission-control) | rubrica, sim-harness, cap-evolve, store + **moca + cortex** | 3.55 |
+| 5 | [UC5 Sandboxed optimization of general-tool agents](#uc5--sandboxed-optimization-of-general-tool-agents-against-simulated-systems) | sim-harness, rubrica, cap-evolve + **moca** | 3.53 |
+| 6 | [UC6 Optimize where you run: moca-hosted agents](#uc6--optimize-where-you-run-capabilities-for-moca-hosted-agents) | store, cap-evolve, sim-harness + **moca + cortex** | 3.53 |
+| — | [Black-box agent enhancement](#8-black-box-deep-dive) (assessed proposal) | agent-lib, store, cap-evolve + **cortex** | 3.50 |
 
-*UC labels are stable identifiers; the rank column gives the order. Weighting is
-explained in [§6](#6-scoring-method).*
+*Weighting is explained in [§6](#6-scoring-method).*
 
 **How they relate.**
 
-- UC1, UC3 and UC6 share one engine: serve through store export, measure through cortex,
-  gate on held-out data, promote through the store.
-- UC1 is the externally justified lead. UC4 is the long-term moat, and ranks #1 when
-  differentiation is weighted up ([§6.3](#63-sensitivity)).
-- UC2 covers what the engine cannot reach: agents with no skill mechanism, and tools that
-  must stay hidden.
+- **Cortex line (UC1, UC2).** Serve through store export, measure through cortex, gate on
+  held-out data, promote through the store. UC1 is the externally justified lead. UC2 is
+  the same engine sold to FinOps.
+- **Moca line (UC4, UC5, UC6).** Moca is used where isolation must be *enforced*: untrusted
+  skills and MCP servers, agents with general tools, and agents hosted on moca.
+- **Moat (UC3).** It joins both lines and ranks #1 when differentiation is weighted up
+  ([§6.3](#63-sensitivity)).
 
-**Black-box verdict (rank #4, 3.50).**
+**Black-box verdict (3.50, below the six).**
 
 - **Highly differentiated.** No external product we found optimizes injected capabilities
   for closed agents on closed models through a transparent hop.
-- **Its distinct segment is narrow.** Skill-capable coding agents are better served by
-  store export (UC1), because wire injection bypasses their own skill choice. That leaves:
-  - agents with no skill or configuration surface;
-  - tools that must stay off the client;
-  - re-tuning without redeploying
-    ([§8.2](#82-why-a-proxy-rather-than-configuring-the-agent-directly)).
-- **Delivery.** It keeps the 2026-11-30 design: a cortex plugin on
-  `skillberry_agent_lib`, store tools over MCP, and hidden execution as an optional mode
-  ([§8.4](#84-architecture-options)).
-- **Main safety risk.** In hidden mode, tools bypass the agent's own prohibitions
+- **Narrow distinct segment.** Agents without a skill mechanism, plus tools that must stay
+  hidden. The coding agents cortex supports all have skill mechanisms
+  ([Bob](https://bob.ibm.com/docs/ide/features/skills), [Codex](https://learn.chatgpt.com/docs/build-skills),
+  [Claude Code](https://platform.claude.com/docs/en/agents-and-tools/agent-skills/overview)).
+  For them, store export (UC1) is the better path.
+- **Delivery.** A cortex plugin on `skillberry_agent_lib`, store tools over MCP, and an
+  optional hidden mode ([§8.4](#84-architecture-options)).
+- **Main safety risk.** Hidden tools bypass the agent's own prohibitions
   ([§8.7](#87-safety-invariants-and-risks-of-the-layered-agent)).
 
 Pitch deck: [docs/black-box.pptx](black-box.pptx). Summary deck:
@@ -94,9 +81,10 @@ Pitch deck: [docs/black-box.pptx](black-box.pptx). Summary deck:
 
 **Next 90 days.**
 
-1. Build the store export profiles and the cortex measurement plugin.
-2. Build the promote gate.
-3. Pilot UC1 and UC3 internally.
+1. Build the store export profiles, the cortex measurement plugin and the promote gate.
+2. Pilot UC1 and UC2 internally.
+3. Prototype UC4 as the first moca-line case; it needs only test templates plus a cortex
+   admission policy.
 4. Produce a public, held-out result for a capability delivered through store export and
    measured by cortex ([§10](#10-recommended-roadmap)).
 
@@ -113,7 +101,7 @@ Pitch deck: [docs/black-box.pptx](black-box.pptx). Summary deck:
 5. [Competitive landscape](#5-competitive-landscape)
 6. [Scoring method](#6-scoring-method)
 7. [The use-cases](#7-the-use-cases)
-   - [UC1 Measured Skills](#uc1--measured-skills-eval-gated-capability-delivery-to-coding-agent-fleets) · [UC2 Black-box](#uc2--black-box-agent-enhancement-the-proposed-use-case) · [UC3 Cost](#uc3--proven-token-cost-reduction-for-coding-agents) · [UC4 Flywheel](#uc4--trace-to-benchmark-improvement-flywheel) · [UC5 Simulated optimization](#uc5--safe-optimization-against-simulated-enterprise-systems-at-scale) · [UC6 Migration](#uc6--model-migration-and-upgrade-kit) · [UC7 Verified skills](#uc7--verified-skills-ci-and-trust-tier-for-skills) · [UC8 Governed autonomy](#uc8--governed-autonomy-with-rehearsal-for-background-agents) · [UC9 Audit](#uc9--audit-grade-evidence-pack)
+   - [UC1 Measured Skills platform](#uc1--measured-skills-platform-store-delivered-eval-gated-capabilities-for-coding-agent-fleets) · [UC2 Cost](#uc2--proven-token-cost-reduction-for-coding-agents) · [UC3 Flywheel](#uc3--trace-to-benchmark-improvement-flywheel) · [UC4 Verified skills & MCP](#uc4--verified-skills-and-mcp-servers-with-admission-control) · [UC5 Sandboxed optimization](#uc5--sandboxed-optimization-of-general-tool-agents-against-simulated-systems) · [UC6 Optimize where you run](#uc6--optimize-where-you-run-capabilities-for-moca-hosted-agents)
 8. [Black-box deep dive](#8-black-box-deep-dive)
 9. [Ranking summary and charts](#9-ranking-summary-and-charts)
 10. [Recommended roadmap](#10-recommended-roadmap)
@@ -272,7 +260,7 @@ It delivers through the agents' own channels, as found in the store's code:
 - per-skill **MCP servers** (VMCP);
 - **SKILL.md export** and `npx skills add`.
 
-That makes it the delivery point for controlled or optimized skills (v2).
+That makes it the delivery point for controlled or optimized skills.
 
 **Gaps.**
 
@@ -460,7 +448,7 @@ evidence of value.
 
 A single interception point across agents, with cost visibility, addresses all three.
 
-**Role in the joint use-cases (v2).**
+**Role in the joint use-cases.**
 
 - Cortex is the **measurement, enforcement and routing layer**, not the main skill
   delivery channel.
@@ -585,7 +573,7 @@ flowchart LR
 
 | Join point | Exists today? | Effort |
 |---|---|---|
-| store export of skills to the agent: vNFS/WebDAV view mounted as a skill directory, or MCP (v2 default) | Both exports exist in the store's code; needs per-team/per-session profiles and a one-time mount or MCP entry per machine | **S-M** |
+| store export of skills to the agent: vNFS/WebDAV view mounted as a skill directory, or MCP (default) | Both exports exist in the store's code; needs per-team/per-session profiles and a one-time mount or MCP entry per machine | **S-M** |
 | cortex measurement plugin: detect skill loads, attribute version, join with cost/outcome | Session archive, events and usage API exist; skill-load detection not written | **S** (script) / **M** (Go) |
 | cortex plugin injects store snippets and skills into the request (only for agents with no skill mechanism) | Pattern exists (`evolve`); skillberry plugin not written | **S** (script plugin) / **M** (Go plugin) |
 | cortex `observe` mode as the A/B baseline arm | Yes | — |
@@ -775,84 +763,62 @@ and Synergy come from code inspection.
 
 | Rank | UC | Pain | Diff | Feas | Syn | TTV | Def | **Weighted** |
 |---|---|---|---|---|---|---|---|---|
-| 1 | UC1 Measured Skills | 4 | 4 | 4.5 | 4 | 4 | 2.5 | **3.95** |
-| 2 | UC3 Proven cost reduction | 5 | 3 | 4 | 4 | 4 | 2 | **3.85** |
-| 3 | UC4 Trace→benchmark flywheel | 4 | 5 | 2 | 5 | 2 | 4 | **3.75** |
-| 4 | UC2 Black-box enhancement | 2.5 | 4.5 | 3.5 | 4.5 | 3.5 | 2.5 | **3.50** |
-| 5 | UC6 Model-migration kit | 4 | 3 | 3 | 4 | 3 | 3 | **3.40** |
-| 6 | UC5 Simulated-enterprise optimization | 4 | 4 | 2.5 | 3 | 2.5 | 3 | **3.30** |
-| 7 | UC7 Verified skills | 3 | 4 | 3 | 3 | 3 | 3 | **3.20** |
-| 8 | UC8 Governed autonomy + rehearsal | 4 | 3 | 3 | 3 | 3 | 2 | **3.15** |
-| 9 | UC9 Audit evidence pack | 3 | 3 | 3 | 3 | 3 | 2 | **2.90** |
+| 1 | UC1 Measured Skills platform | 4 | 4 | 4.5 | 4 | 4 | 2.5 | **3.95** |
+| 2 | UC2 Proven cost reduction | 5 | 3 | 4 | 4 | 4 | 2 | **3.85** |
+| 3 | UC3 Trace→benchmark flywheel | 4 | 5 | 2 | 5 | 2 | 4 | **3.75** |
+| 4 | UC4 Verified skills & MCP servers | 3.5 | 4 | 3 | 4.5 | 3 | 3 | **3.55** |
+| 5 | UC5 Sandboxed optimization of general-tool agents | 4 | 4 | 2.5 | 4.5 | 2.5 | 3 | **3.53** |
+| 6 | UC6 Optimize where you run | 3.5 | 4 | 2.5 | 5 | 2.5 | 3.5 | **3.53** |
+| — | Black-box agent enhancement (assessed proposal) | 2.5 | 4.5 | 3.5 | 4.5 | 3.5 | 2.5 | **3.50** |
 
-**v2 re-scoring (2026-12-01).** Three changes.
+**Notes on the scores.**
 
-1. **Skills are delivered through store export, not injected on the wire.** Agents load a
-   skill's body only when they choose to
-   ([Agent Skills docs](https://platform.claude.com/docs/en/agents-and-tools/agent-skills/overview)).
-   Forcing skill text into the model input bypasses that choice, and the progressive
-   disclosure, permissions and UI that come with it. Injecting more also hurts: tool
-   selection fell to 13.6% with every tool in the prompt against 43.1% with retrieved tools
-   ([RAG-MCP](https://arxiv.org/abs/2505.03275)) [S].
-   - **UC1:** Feasibility 4 → 4.5 (the store's vNFS/WebDAV and MCP exports exist in code).
-     Synergy 5 → 4 (cortex measures and enforces but no longer delivers). Defensibility
-     3 → 2.5 (distribution is commoditized). **4.05 → 3.95.**
-   - **UC2:** Pain 3 → 2.5 (distinct segment narrowed to agents without a skill mechanism).
-     Synergy 5 → 4.5. Defensibility 3 → 2.5. **3.75 → 3.50.**
-2. **moca is optional in UC5.** Harbor already provides isolated, parallel containers for
-   tool-only agents. moca is essential only to enforce isolation for agents with general
-   tools, to keep credentials out, or when the agent runs on moca in production. Synergy
-   4 → 3. **3.45 → 3.30.**
-3. **No other scores change.**
+- **Delivery principle behind UC1, UC2 and the black-box score.** Agents load a skill's
+  body only when they choose to
+  ([Agent Skills docs](https://platform.claude.com/docs/en/agents-and-tools/agent-skills/overview)) [S].
+  - Forcing skill text into the model input bypasses that choice, along with the
+    progressive disclosure, permissions and UI that come with it.
+  - Injecting more also hurts: tool selection fell to 13.6% with every tool in the prompt,
+    against 43.1% with retrieved tools ([RAG-MCP](https://arxiv.org/abs/2505.03275)) [S].
+  - So skills are delivered through store export (mounted skill directory or MCP), and
+    cortex measures and enforces.
+- **UC1.**
+  - Feasibility 4.5: the store's vNFS/WebDAV and MCP exports exist in code.
+  - Synergy 4: cortex measures and enforces but does not deliver.
+  - Defensibility 2.5: distribution is commoditized (LiteLLM Skills Gateway, vendor
+    marketplaces), and the edge is measured promotion.
+- **UC4 and UC5.** Synergy 4.5, because moca isolation is essential:
+  - UC4 runs untrusted skills and MCP servers;
+  - UC5 handles agents with general tools, where "no side effects" must be enforced rather
+    than assumed.
+- **UC6.**
+  - Synergy 5: one artifact runs from evaluation to production on moca.
+  - Feasibility 2.5: moca's harness runs only Pi today and publishes no capacity figures.
+- **Ties.** UC5 and UC6 both score 3.53. UC5 ranks above because it leads under the
+  revenue-led weighting.
+- **Black-box (3.50).** The leading coding agents *can* be configured directly and
+  centrally:
+  - Claude managed settings and marketplaces, Copilot and Cursor marketplaces
+    ([Skills Gateway comparison](https://skillsgateway.dev/dev/concepts/related-work)) [P];
+  - LiteLLM Skills Gateway ([LiteLLM](https://docs.litellm.ai/docs/skills_gateway)) [P];
+  - all of them have skill mechanisms ([Bob](https://bob.ibm.com/docs/ide/features/skills),
+    [Codex](https://learn.chatgpt.com/docs/build-skills)) [S].
 
-**Why UC2 scores below its differentiation (v1, 2026-11-29).** The "agents you cannot modify" premise comes
-from skillberry's own framing, and external evidence supports it only in part. Against
-external evidence alone, three scores are lowered:
-
-- **Pain 4 → 3.** The leading coding agents *can* be configured directly and centrally:
-  - Claude Code managed settings and marketplaces, Copilot `strictKnownMarketplaces`, Cursor
-    team marketplaces ([Skills Gateway comparison](https://skillsgateway.dev/dev/concepts/related-work)) [P];
-  - LiteLLM's Skills Gateway serves skills to Claude Code ([LiteLLM](https://docs.litellm.ai/docs/skills_gateway)) [P].
-
-  Agents with no configuration surface are a real segment: vendor-embedded agents, where
-  Gartner predicts task-specific agents in 40% of enterprise apps by end of 2026 [S/V,
-  unverified primary]. But it is narrower, and no external source quantifies how many such
-  agents need tuning.
-- **Differentiation 5 → 4.5.** Proxy-based improvement of unmodified agents is already
-  public, though for open-weight models via RL
-  ([Microsoft Agent Lightning](https://github.com/microsoft/agent-lightning)) [S].
-- **Defensibility 4 → 3.** Gateways and proxies only govern the traffic that passes through
-  them [V]. Vendors keep adding direct, first-party configuration channels.
-
-**Revision (2026-11-30): UC2 delivered as a cortex plugin.** *(Feasibility and Time to value are kept in v2; Pain, Synergy and Defensibility were re-scored on 2026-12-01, see above.)* The first scores assumed
-cortex routes traffic to the proxy-agent server, which needs gaps G1-G6 fixed first
-([§8.3](#83-feasibility-gaps-in-todays-proxy-agent)). Cortex plugins can themselves rewrite
-requests and replies, block requests and redirect them (`core/pipeline/plugin.go`). The
-revised design therefore runs `skillberry_agent_lib` inside a cortex plugin
-([§8.4](#84-architecture-options)). Two scores change:
-
-- **Feasibility 2.5 → 3.5.** Cortex already handles protocols, streaming, the agent's own
-  model and key, tool history and cost metering (G1-G5). Prompt and skill injection follows
-  the existing `evolve` plugin. It stays below UC1's 4 because the hidden-tool mode is new
-  code: a Go response hook that runs the store-tool loop. The lib's loop is LangGraph
-  Python, and a script plugin's 2 s hook timeout rules a loop out there.
-- **Time to value 3 → 3.5.** Injection can be shown on internal traffic within a quarter.
-  The distinctive hidden-tool mode comes later.
-
-Pain, Differentiation, Synergy and Defensibility do not change. Hidden execution is still
-offered, as an option, and the external evidence is the same.
+  So the distinct segment is narrow: Pain 2.5, Defensibility 2.5. Differentiation stays
+  high (4.5), because proxy-based improvement is public only for open-weight models via RL
+  ([Agent Lightning](https://github.com/microsoft/agent-lightning)) [S]. Feasibility 3.5
+  reflects the cortex-plugin design on `skillberry_agent_lib`.
 
 ### 6.3 Sensitivity
 
-- **Differentiation-led** (Pain 25 / Diff 35 / Feas 10 / Syn 15 / TTV 5 / Def 10): UC4
-  4.20, UC1 3.90, UC3 3.70, UC2 3.65, UC5 3.53. This is the view for a *research or
-  strategy* team picking a moat.
-- **Revenue-led** (Pain 40 / Diff 15 / Feas 25 / Syn 10 / TTV 5 / Def 5): UC3 4.15, UC1
-  4.05, UC4 3.65, UC6 3.50, UC5 3.40. UC2 falls to 3.30. This is the view for a *first
-  customer* pick.
-- **UC1 is in the top two under every weighting.** UC2 ranks 4th-8th depending on the
-  weights. It is best treated as an **extension** of UC1, for agents without a skill
-  mechanism and for tools that must run server-side.
+- **Differentiation-led** (Pain 25 / Diff 35 / Feas 10 / Syn 15 / TTV 5 / Def 10): UC3
+  4.20, UC1 3.90, UC5 3.75, UC6 3.75, UC4 3.70, UC2 3.70; black-box 3.65. This is the view
+  for a *research or strategy* team picking a moat.
+- **Revenue-led** (Pain 40 / Diff 15 / Feas 25 / Syn 10 / TTV 5 / Def 5): UC2 4.15, UC1
+  4.05, UC3 3.65, UC5 3.55, UC4 3.50, UC6 3.43; black-box 3.30. This is the view for a
+  *first customer* pick.
+- **UC1 is in the top two under every weighting.** The black-box proposal stays below the
+  six under all three.
 
 ---
 ## 7. The use-cases
@@ -860,7 +826,7 @@ offered, as an option, and the external evidence is the same.
 Each use-case card covers the problem, buyer, solution, assets and flow, competitors,
 differentiators, the work needed, KPIs, and risks.
 
-### UC1 — Measured Skills: eval-gated capability delivery to coding-agent fleets
+### UC1 — Measured Skills platform: store-delivered, eval-gated capabilities for coding-agent fleets
 
 **Problem.**
 
@@ -886,7 +852,7 @@ differentiators, the work needed, KPIs, and risks.
 
 **Buyer.** VP Developer Productivity or Platform Engineering, with the CISO co-signing.
 
-**Solution (v2, 2026-12-01: delivery through store export, measurement through cortex).**
+**Solution.** Delivery through store export, measurement through cortex.
 
 1. **Curate.** Approved skills, prompt snippets and tools live in skillberry-store,
    imported from SKILL.md or authored there.
@@ -994,128 +960,41 @@ sequenceDiagram
   but fragile pattern-based deny rules still apply
   ([Claude Code permissions](https://code.claude.com/docs/en/permissions)).
 
-**Score: 3.95 (rank #1).** In v1 it was 4.05.
+**Modules.** The same engine, with different triggers and outputs, serves two more buyers.
 
-- **Feasibility 4 → 4.5:** the export paths exist in the store's code.
-- **Synergy 5 → 4:** cortex measures and enforces but no longer delivers.
-- **Defensibility 3 → 2.5:** distribution is commoditized, and only the measured
-  promotion is distinctive.
+- **Migration module** (buyer: CTO, CIO or AI platform owner).
+  - **Trigger:** a model or vendor change.
+  - **What runs:**
+    1. A parity suite (rubrica or curated) defines success.
+    2. cap-evolve re-tunes the capability layer per target model.
+    3. The store serves the matching model-tagged variant through its export.
+    4. cortex's inference router sends traffic to the target model, translating protocols
+       where needed, and shadow-compares before cutover.
+  - **Evidence:** optimized prompts are model-specific, so an upgrade means re-running and
+    re-validating ([Databricks](https://www.databricks.com/blog/building-state-art-enterprise-agents-90x-cheaper-automated-prompt-optimization)) [V].
+    Provider shares move fast: Anthropic 55%, OpenAI 31%, Google 9%
+    ([Menlo](https://menlovc.com/perspective/2026-the-state-of-enterprise-ai)) [P].
+    Formatting alone swings accuracy by up to 76 points, and the best formats differ by
+    model ([Sclar et al.](https://arxiv.org/abs/2310.11324)) [S].
+  - **Competitors:** Martian and Not Diamond route without re-tuning. DSPy/GEPA re-compile,
+    but need code access.
+- **Audit module** (buyer: compliance, bank model-risk management, internal audit).
+  - **What it exports:** an evidence pack that joins three records:
+    - which capability version was served and loaded in each session (cortex);
+    - where it came from (store lineage and provenance);
+    - why it was approved (cap-evolve gate records, rubrica suites).
+  - **Evidence:** EU AI Act Annex III obligations apply from 2 Dec 2027, and Art. 12
+    logging is unchanged in substance ([Council](https://www.consilium.europa.eu/en/press/press-releases/2026/05/07/artificial-intelligence-council-and-parliament-agree-to-simplify-and-streamline-rules)) [S].
+    OCC 2026-13 / SR 26-2 excludes agentic AI, so banks must self-govern
+    ([OCC](https://www.occ.gov/news-issuances/bulletins/2026/bulletin-2026-13.html)) [S].
+  - **Prerequisite:** redaction and access control for the cortex archive, which is
+    unredacted today.
 
----
-
-### UC2 — Black-box agent enhancement (the proposed use-case)
-
-*Full assessment is in [§8](#8-black-box-deep-dive).*
-
-**Problem.**
-
-- **Agents with no configuration surface.** Vendor-embedded and SaaS agents. Gartner
-  predicts task-specific agents in 40% of enterprise apps by end of 2026 [S/V; primary
-  unverified]. Their owners can't add skills or prompts directly.
-- **Agents that can be configured, but only one vendor at a time.** Claude Code, Codex,
-  Copilot and Cursor each have their own surface, "four policies that drift"
-  ([Harden](https://harden.run/guides/govern-coding-agents-in-the-enterprise)) [V].
-- **Agents under change control.** In regulated settings, every agent change re-enters
-  validation. US banks must now self-govern agentic AI, since OCC 2026-13 / SR 26-2
-  excludes it ([OCC](https://www.occ.gov/news-issuances/bulletins/2026/bulletin-2026-13.html)) [S].
-- **Counter-evidence.** For the leading coding agents, *direct* central configuration is
-  available (managed settings, marketplaces, the LiteLLM Skills Gateway;
-  [§6.2](#62-scores)). So "cannot modify" applies to a narrower segment than it first seems.
-
-**Buyer.**
-
-- An AI platform owner or business-unit owner of a third-party agent deployment.
-- IBM Consulting and ISVs delivering "agent tuning" engagements.
-
-**Solution (revised 2026-11-30).** The original proposal had a cortex plugin route traffic
-to the skillberry-proxy-agent server, which added skills, tools and prompts and ran the
-added tools itself. Cortex plugins can rewrite traffic directly, so the revised design keeps
-skillberry's logic and drops the extra server:
-
-1. A cortex "skillberry" plugin built on `skillberry_agent_lib` picks the capability set
-   for the session (`resolve_skill_uuid`).
-   - **Agents with their own skill mechanism** (Claude Code, Codex, Bob, OpenCode, Pi)
-     get skills through **store export**: the mounted skill directory or MCP (v2,
-     2026-12-01). Forcing skill text into the model's input would bypass the agent's own
-     choice of whether and which part of a skill to load
-     ([Agent Skills docs](https://platform.claude.com/docs/en/agents-and-tools/agent-skills/overview)).
-   - **Agents with no skill mechanism** (vendor-embedded, plain OpenAI-compatible agents):
-     the plugin injects prompt snippets and skill text into the request
-     (`get_mcp_prompts`, `build_chat_messages`), byte-stable per session. Here no
-     agent-side skill choice exists to bypass.
-2. **Tools, default mode.** The store's tools reach the agent as an ordinary MCP server,
-   the skill's VMCP endpoint. The agent runs them under its own permissions and audit, and
-   cortex's MCP parser records them. Tool code and credentials still stay on the server.
-   This needs one MCP server entry in the agent's config, a one-time change (`agentop` does
-   not write it today). What sits behind that entry is then managed centrally.
-3. **Tools, hidden mode (optional).** For agents that cannot be given an MCP server, a Go
-   response hook buffers the reply. It runs any store-tool calls itself, calls the LLM again
-   with the results, and returns only the final reply.
-4. cap-evolve optimizes only that injected layer on a benchmark, gated on val and reporting
-   a sealed test. The agent stays untouched.
-
-The proxy-agent server stays useful only for OpenAI-compatible business agents that do
-not pass through cortex.
-
-**Competitors.**
-
-- **Microsoft Agent Lightning:** a proxy in front of the agent, then RL on *weights*, for
-  models you can train.
-- **Arize Prompt Learning:** optimizes CLAUDE.md, a file the user controls.
-- **ACE / GEPA:** algorithms that need someone to wire them in.
-- **Veris:** DNS-level interception for *testing*, not improving.
-- **Coder AI Gateway:** injects MCP tools with no optimization.
-
-**Differentiators.**
-
-1. Works with **closed models and closed agents**: there are no weights, and the agent
-   cannot be changed.
-2. The deliverable is a **portable, versioned capability** (store artifact or SKILL.md
-   export) that can be served or handed back.
-3. **Injected tools execute server-side.** By default they are MCP tools the agent can
-   see and calls itself. For agents that cannot take an MCP server, the plugin's hidden
-   mode runs them out of the agent's sight. Either way they can be sandboxed in moca.
-4. **Enforced held-out evaluation.** External optimizers mostly report gains on the
-   optimization data, and vendor improvers report no score at all
-   ([§5.2](#52-prompt-agent-and-skill-optimization)).
-5. One mechanism covers coding agents **and** OpenAI-compatible business agents.
-
-**Risks** (detail in [§8.7](#87-safety-invariants-and-risks-of-the-layered-agent)).
-
-- **Hidden tools bypass the agent's own prohibitions (hidden mode only).** Calls the proxy executes never
-  reach the agent's harness rules, permission prompts or audit. A call the agent forbids
-  can therefore still happen. The same boundary exists in managed offerings: AWS says
-  AgentCore Policy covers only calls through its Gateway, and "calls that skip the Gateway
-  aren't covered" ([AWS](https://aws.amazon.com/blogs/aws/amazon-bedrock-agentcore-adds-quality-evaluations-and-policy-controls-for-deploying-trusted-ai-agents)).
-- **Capability escalation through proxy-held credentials.** A hidden tool with its own key
-  gives the combined system access the agent never had.
-- **Hidden side effects make the agent's own record wrong (hidden mode only).** The
-  agent's memory, undo and audit trail miss actions taken on its behalf.
-- **Hidden mode costs streaming.** A reply rewrite makes cortex buffer the whole stream, so
-  hidden mode adds latency to every request it touches.
-- **Soft prohibitions are not preserved.** Instruction-level rules ("never call X") are
-  followed probabilistically, and lower-priority text can override them
-  ([Instruction Hierarchy, arXiv 2404.13208](https://arxiv.org/abs/2404.13208)).
-- **Disadvantage: wire injection conflicts with how skill-capable agents work.** Injected
-  skill text skips progressive disclosure and the agent's own skill selection, and it
-  spends context on every turn. For the main coding agents, UC2 therefore reduces to
-  store export plus measurement, which is UC1. Its *distinct* segment is agents with no
-  skill or configuration surface, plus tools that must stay hidden.
-
-**Score: 3.50, rank #4.** v1 scored 3.50; the 2026-11-30 revision raised it to 3.75.
-
-- **v2 changes:**
-  - **Pain 3 → 2.5:** the distinct segment shrinks to agents without a skill mechanism.
-  - **Synergy 5 → 4.5:** cortex is the delivery path only for that segment.
-  - **Defensibility 3 → 2.5:** for skill-capable agents it overlaps UC1 and commoditized
-    distribution.
-- **Kept from the 2026-11-30 revision:** Feasibility 3.5 and Time to value 3.5 (cortex plugin on
-  `skillberry_agent_lib`, tools via MCP, hidden mode optional).
-- It remains highly differentiated ([§6.2](#62-scores), [§8.4](#84-architecture-options)).
+**Score: 3.95 (rank #1).** It is in the top two under every weighting tested ([§6.3](#63-sensitivity)).
 
 ---
 
-### UC3 — Proven token-cost reduction for coding agents
+### UC2 — Proven token-cost reduction for coding agents
 
 **Problem.**
 
@@ -1143,7 +1022,7 @@ not pass through cortex.
 3. A result is accepted only if quality on val is not worse **and** cost drops by more
    than k·SE.
 4. The sealed test reports the CFO-grade number.
-5. **Deployment (v2):**
+5. **Deployment:**
    - skills and tools go out through store export (mount or MCP), as in UC1;
    - tool pruning and model routing stay wire-level functions of cortex, since they
      replace no agent-side choice;
@@ -1167,7 +1046,7 @@ not pass through cortex.
 
 1. A cost objective in cap-evolve. Budget accounting already exists, but the proxy-agent
    path reports `cost_usd=0`, so use cortex's ledger instead. **M.**
-2. Benchmark tasks that resemble the team's real work. UC4 helps here; until then, use
+2. Benchmark tasks that resemble the team's real work. UC3 helps here; until then, use
    SWE-bench, Terminal-Bench or SkillsBench-style tasks.
 3. The UC1 delivery plugin.
 
@@ -1185,11 +1064,11 @@ not pass through cortex.
 - Savings are partly commoditized by pruning and caching.
 - Pitch the *proof* and the *quality floor*, not raw savings.
 
-**Score: 3.85 (rank #2).** It is the strongest first-customer story.
+**Score: 3.85 (rank #2).** It is the strongest first-customer story, and #1 under a revenue-led weighting.
 
 ---
 
-### UC4 — Trace-to-benchmark improvement flywheel
+### UC3 — Trace-to-benchmark improvement flywheel
 
 **Problem.** "Teams watch but don't test": 89% have observability, only 52% run evals. The
 biggest blocker to any optimization is having no benchmark that represents *your* work.
@@ -1267,19 +1146,100 @@ flowchart LR
 
 ---
 
-### UC5 — Safe optimization against simulated enterprise systems, at scale
+### UC4 — Verified skills and MCP servers, with admission control
 
 **Problem.**
 
-- Agents that act on systems of record (payments, ITSM, CRM, cloud infrastructure) cannot
-  be optimized or even thoroughly tested against production.
-- Hand-built staging environments are expensive and stale.
-- RL and optimization environments are scarce: labs reportedly spend >$1B on them.
+- **Hostile supply chain.** 11.9% of a ClawHub sample were malicious skills, and OWASP
+  lists "AST01 Malicious Skills" ([§4.3](#43-skills-mcp-and-the-capability-supply-chain)).
+- **No quality signal.** Skill and MCP registries show install counts, not measured help.
+- **Gateway mandate.** Gartner advises mandating MCP gateways for registration, discovery
+  and audit, and notes that legacy security tools cannot see MCP traffic
+  ([summary](https://zuplo.com/blog/gartner-75-percent-api-gateways-mcp)) [V/S].
+- **Execution risk.** Gateways that execute tools need hardening: LiteLLM CVE-2026-42271
+  was a command injection in MCP endpoints [V].
 
 **Buyer.**
 
-- Banking, insurance or telco AI teams. SR 26-2 leaves banks to self-govern agents.
-- ITOps automation owners.
+- Security architecture and platform teams that approve skills and MCP servers.
+- ISVs publishing them.
+- Marketplace operators.
+
+**Solution.**
+
+1. **Test before admission.** For each skill or MCP server:
+   - rubrica generates a suite from its spec and docs;
+   - simulation-harness simulates the APIs it calls;
+   - moca runs the suite on several agents (Claude Code, Codex, Bob, Pi) in isolated
+     microVMs. Untrusted code never runs on a developer machine or a shared host.
+2. **Improve (optional).** cap-evolve improves the skill or the tool descriptions.
+3. **Record.** The store attaches an **evaluation record** (lift, held-out score, agents
+   and models tested) alongside its security, SAST, DAST and provenance results.
+4. **Admit.** The store exports only items at a minimum tier (mount or MCP). **Cortex
+   enforces admission** in agent traffic: MCP calls to servers that aren't verified are
+   denied (cortex's MCP parser and policy plugins), and use of admitted items is measured.
+
+**Competitors.**
+
+- **JFrog:** signing and scanning.
+- **Claude Enterprise skill scanning:** pass, warn or fail.
+- **AWS Agent Registry:** approval workflow.
+- **MCP gateways** (Kong, ContextForge, agentgateway, Docker MCP Gateway): allowlists.
+- **skills.sh and Smithery:** listings.
+- None test for measured lift, and none combine testing with admission.
+
+**Differentiators.**
+
+1. "Measured to help", not just "scanned".
+2. Tested in isolation across agents.
+3. Admission enforced at the traffic layer by the same system that holds the evaluation
+   record.
+
+**Work needed.**
+
+- A per-item evaluation pipeline and a schema for the evaluation record.
+- moca test templates.
+- A cortex admission policy fed from store tiers.
+
+**KPIs.**
+
+- Items verified.
+- Share showing zero or negative lift.
+- Blocked calls to unverified servers.
+- Adoption of verified items.
+
+**Risks.**
+
+- Unclear who pays; marketplaces may add their own evals.
+- Lift is specific to agent and task, so one badge can mislead.
+- Testing cost grows with catalog size.
+- Admission control overlaps crowded MCP-gateway offerings.
+
+**Score: 3.55 (rank #4).** Two things drive it:
+
+- **Pain 3.5:** the MCP-gateway mandate and documented supply-chain incidents.
+- **Synergy 4.5:** both moca (isolation for untrusted code) and cortex (admission) are
+  essential.
+
+---
+
+### UC5 — Sandboxed optimization of general-tool agents against simulated systems
+
+**Problem.**
+
+- Coding, ops and data agents carry **general tools**: a shell, HTTP fetch, code runners.
+  Simulated MCP tools alone don't stop them reaching a real system, so "no side effects"
+  has to be **enforced by the environment**, not assumed.
+- Agents that act on systems of record (payments, ITSM, CRM, cloud infrastructure) cannot
+  be optimized or even thoroughly tested against production. 95% of organizations had an
+  agent incident in 12 months (Gartner [S]).
+- RL and optimization environments are scarce: labs reportedly discussed spending >$1B on
+  them ([TechCrunch](https://techcrunch.com/2025/09/21/silicon-valley-bets-big-on-environments-to-train-ai-agents)) [P].
+
+**Buyer.**
+
+- Platform and SRE teams running coding or ops agents with shell access.
+- Banking, insurance or telco AI teams. SR 26-2 leaves banks to self-govern agents [S].
 - Possibly AI labs buying environments.
 
 **Solution.**
@@ -1287,221 +1247,141 @@ flowchart LR
 1. Customer OpenAPI specs go into simulation-harness, producing simulated MCP services
    baked into images.
 2. Rubrica produces tasks and oracles from the specs.
-3. cap-evolve runs the rollouts, either in Harbor containers or on moca. Each rollout runs
-   in its own sandbox, with egress allowlisted only to its simulator.
-4. The optimized capabilities and a sealed-test report are delivered.
-5. The `parsec` benchmark in cap-evolve is already a 5-service instance of this pattern.
+3. cap-evolve runs every rollout in a **moca microVM**:
+   - there is no network interface, and egress is allowlisted to the rollout's simulators
+     only;
+   - credentials are placeholders, so the sandbox never holds real keys;
+   - a fresh sandbox per episode means no state leaks between rollouts.
+4. The optimized capabilities and a sealed-test report are delivered, together with an
+   **isolation attestation**: what the agent could reach, and that nothing else was
+   reachable.
+5. The `parsec` benchmark in cap-evolve is already a 5-service instance of the simulation
+   pattern, in containers (code inspection).
 
-**What moca adds (v2, 2026-12-01).** For a tool-only agent, simulation-harness, rubrica and
-cap-evolve can do the job without moca. Harbor already gives parallel, isolated
-containers. Moca is essential in three cases:
+**Why moca is essential here.** For a tool-only agent, Harbor containers would do the job.
+With general tools, only an environment-level boundary makes the zero-side-effects claim
+true. Policy rules inside the agent can't, and pattern-based deny rules are "fragile"
+([Claude Code permissions](https://code.claude.com/docs/en/permissions)). Moca adds little
+for raw scale: no external or internal figures for its LLM-turn capacity exist, and its
+control plane is single-replica.
 
-- **The agent under test has general tools** (shell, HTTP fetch, code runner). Then "no
-  real side effects" must be *enforced*. Moca's microVM tier has no network interface and
-  allowlists its egress, so the agent can reach only the simulators.
-- **The buyer must prove isolation and keep credentials out.** Moca's egress injects
-  placeholder credentials, so the sandbox never holds real keys.
-- **The agent will run on moca in production.** Validating where it will be deployed, and
-  shipping the winner as the same content-addressed bundle (`mocactl promote`, bound by
-  digest), is the strongest synergy.
+**Competitors.**
 
-Moca adds less for raw scale:
-
-- No external or internal figures for its LLM-turn capacity exist, and its control plane is
-  single-replica.
-- The real bottlenecks are model rate limits and the simulator, which processes calls one
-  at a time from a short queue.
-
-**Competitors.** Veris AI and Arga (stateful twins), Patronus (simulated worlds), WireMock
-and Prism (stubs), RL-environment vendors.
+- **Veris AI and Arga Labs:** stateful twins, Veris intercepting at DNS.
+- **Patronus:** simulated worlds.
+- **WireMock and Prism:** stub-based mocks.
+- **E2B, Daytona and Modal:** sandboxes without simulation or optimization.
+- **RL-environment vendors.**
 
 **Differentiators.**
 
-1. The simulation is **coupled to an optimizer and a delivery path**, not sold as QA only.
+1. Simulation, optimizer and delivery in one loop.
 2. OpenAPI-to-environment automation.
 3. Sealed-test honesty.
-4. Moca microVMs with no NIC make "zero side effects" enforceable, not just promised.
+4. **Enforced isolation for agents with general tools**, with an attestation.
 
 **Work needed.**
 
-- Simulation-harness cross-service state (Phase 2) and per-scenario seeds.
-- A sim-vs-real fidelity check against recorded calls.
-- moca throughput and capacity measurements.
-- Egress design between moca and the simulator.
+- Simulation-harness cross-service state and per-scenario seeds.
+- A sim-vs-real fidelity check.
+- A moca egress allowlist to the simulators, or simulator images baked in.
+- A cap-evolve adapter for moca.
+- moca capacity measurements.
 
 **KPIs.**
 
 - Rollouts per hour per dollar.
-- Simulation fidelity score (sim-vs-real agreement).
+- Fidelity score.
+- Zero unexpected egress events.
 - Lift that transfers to real-system pilots.
 
 **Risks.**
 
-- Fidelity: optimizing against simulator quirks.
-- Per-call LLM cost of simulation.
-- Lab buyers are concentrated and slow.
+- Simulator fidelity: the optimizer may fit the simulator's quirks.
+- Per-call LLM cost of simulation; model rate limits and the simulator queue cap scale.
+- The microVM tier needs KVM hosts. Long-lived simulator processes inside a sandbox need
+  moca's experimental lease mode.
+- Veris and Arga are already in market.
 
-**Score: 3.30 (rank #6).** v1 scored 3.45. Synergy drops 4 → 3 because moca is optional
-for tool-only agents.
+**Score: 3.53 (rank #5).**
+
+- **Synergy 4.5:** moca is essential by construction.
+- **Tie with UC6:** both score 3.53. UC5 ranks above because it leads under the revenue-led
+  weighting (3.55 against 3.43).
 
 ---
 
-### UC6 — Model-migration and upgrade kit
+### UC6 — Optimize where you run: capabilities for moca-hosted agents
 
 **Problem.**
 
-- Optimized prompts and skills are **model-specific** (the Databricks caveat).
-- Provider shares move fast: Anthropic 55%, OpenAI 31%, Google 9% of enterprise API spend
-  per Menlo.
-- New model generations ship every few months.
-- Each switch silently breaks tuned behaviour, or the switch never happens because nobody
-  can prove parity.
+- Background and cloud agents are becoming standard, and sandboxes are their runtime:
+  - builder sandbox adoption rose from 11% to 40%
+    ([Menlo](https://menlovc.com/perspective/2026-the-state-of-enterprise-ai)) [P];
+  - Daytona is valued at $1B with run-rate up 25× ([Fortune](https://fortune.com/2026/10/20/daytona-startup-building-the-agentic-cloud-valued-at-1-billion-in-latest-funding-round)) [P];
+  - E2B reports over $100M ARR [V].
+- Optimized capabilities are model- *and context-specific*: they must be re-validated
+  where they run ([Databricks](https://www.databricks.com/blog/building-state-art-enterprise-agents-90x-cheaper-automated-prompt-optimization)) [V].
+  Sandbox vendors sell compute, not "evaluate this capability on the runtime it will ship
+  on".
+- 95% of organizations had an agent incident in the last 12 months, and only 15% have
+  automatic circuit breakers (Gartner [S]).
 
-**Buyer.** CTO, CIO or AI platform owner, with procurement leverage.
+**Buyer.** Platform teams running background agents on moca (self-hosted, regulated or
+air-gapped), with the CISO co-signing.
 
 **Solution.**
 
-1. A rubrica or curated suite defines "parity".
-2. cap-evolve re-optimizes the capability layer (skills, snippets, tool docs) **per target model**.
-3. The store keeps model-tagged capability variants.
-4. cortex's `inference-router` routes the agent to the new model, translating protocols
-   where needed. The store serves the matching model-tagged variant through its export
-   (mount or MCP, per session).
-5. Shadow comparison runs in cortex.
+1. **One artifact from evaluation to production.** Store skills are materialized as a
+   moca config bundle: `mocactl promote` produces a content-addressed `sha256:` digest,
+   bound per session (`--config`) or per run (`configRef`).
+2. **Evaluate on the production runtime.** cap-evolve evaluates candidate bundles as moca
+   `/v1/runs` leaves on the same runtime, images and egress policy as production. The
+   winning digest is the one that ships. The store keeps the digest-to-version mapping as
+   provenance.
+3. **Govern at egress.** Cortex is slated to become moca's egress gateway (cortex#905).
+   It enforces policy and budgets, and measures cost and outcome per session.
+4. **Rehearse irreversible actions.** A risky tool call can first run against
+   simulation-harness inside the sandbox before the real call is allowed.
 
-**Competitors.** Martian and Not Diamond (routing, no re-tuning), GEPA/DSPy (re-compile, but
-needs code), and vendor migration guides.
+**Competitors.**
+
+- **AWS AgentCore** (Runtime, Gateway, Policy, Evaluations), for agents on AWS only.
+- **Claude Managed Agents and OpenAI sandbox agents**, each tied to its own vendor.
+- **E2B, Daytona, Modal:** compute only.
+- **Coder Agents plus Agent Firewall:** governance, no optimization.
 
 **Differentiators.**
 
-1. Measured parity on a sealed test.
-2. Migration with no change to the agent.
-3. Model-tagged capability versions.
-
-**Work needed.** Model-scoped capability selection in the store export, and multi-model
-cap-evolve runs. Mostly UC1 and UC2 plumbing.
-
-**KPIs.** Parity delta, migration lead time, and $ saved by moving to a cheaper model.
-
-**Risks.** Episodic demand. Best sold as part of UC1 rather than stand-alone.
-
-**Score: 3.40 (rank #5).** Unchanged; it moves up one place because UC5 dropped.
-
----
-
-### UC7 — Verified skills: CI and trust tier for skills
-
-**Problem.** Skills have no test standard. Marketplaces are hostile, and their quality
-signal is the install count.
-
-**Buyer.** ISVs publishing skills or MCP servers, internal platform teams, and marketplace
-operators.
-
-**Solution.**
-
-1. For each skill, rubrica generates a suite from the skill's own spec and docs.
-2. simulation-harness simulates the APIs the skill calls.
-3. moca runs the suite on several agents (Claude Code, Codex, Bob, Pi) in isolated
-   sandboxes.
-4. cap-evolve optionally improves the skill.
-5. The store attaches an **evaluation record** (lift, sealed-test score, agents and models
-   tested) alongside its security, SAST and provenance results.
-6. The store exports only skills at a minimum tier (mount or MCP), and cortex measures their use in real sessions.
-
-**Competitors.** JFrog (signing and scanning), Claude Enterprise skill scanning,
-skills.sh, Smithery, Skills Gateway. None measure lift.
-
-**Differentiators.** "Measured to help" as a trust tier, across agents.
-
-**Work needed.** A per-skill evaluation pipeline and a schema for the evaluation record.
-
-**KPIs.** Skills verified, the share showing negative or zero lift (often the most valuable
-finding), and adoption of verified skills.
-
-**Risks.** Unclear who pays. Strongest as a feature of UC1, or as a community play (AAIF).
-
-**Score: 3.20 (rank #7).**
-
----
-
-### UC8 — Governed autonomy with rehearsal for background agents
-
-**Problem.**
-
-- Cloud and background coding agents run many parallel tasks with broad permissions.
-- 95% of organizations had incidents, and only 15% have circuit breakers.
-- Irreversible actions (deploys, migrations, ticket changes, payments) need a dry run.
-
-**Buyer.** CISO plus Head of Engineering.
-
-**Solution.**
-
-1. Moca runs agent work in microVMs with no NIC and allowlisted egress.
-2. cortex applies policy (sparc, ibac, opa), budgets and audit.
-3. skillberry-store supplies the **approved** tools and skills only.
-4. The new piece is **rehearsal**: before a risky tool call executes for real, the same call
-   is played against simulation-harness, simulation-harness use-case #3. A cortex plugin
-   intercepts the MCP `tools/call`, and sparc already shows the pattern of synthesizing an
-   answer.
-
-**Competitors.** Coder Agent Firewall, SentinelOne / Prompt Security, Zenity, AgentCore
-Policy (Cedar), and Claude managed settings.
-
-**Differentiators.** Pre-execution rehearsal in simulation, plus enhancement in the same
-hop.
+1. Evaluation and deployment share **one content-addressed artifact** on one runtime.
+2. Self-hosted and vendor-neutral.
+3. Held-out gate plus egress governance in the same loop.
 
 **Work needed.**
 
+- A store → moca bundle exporter.
+- A cap-evolve adapter for `/v1/runs`.
+- Moca capacity measurements.
+- Cortex as moca egress (planned upstream).
 - A rehearsal plugin.
-- Mapping from a simulated outcome to an allow or deny decision.
-- A real-time latency budget.
 
-**KPIs.** Blocked harmful actions, false-block rate, and incidents.
+**KPIs.**
+
+- Share of moca sessions running gate-approved digests.
+- Lift on held-out tasks measured on the moca runtime.
+- Egress denials.
+- Time from candidate to production digest.
 
 **Risks.**
 
-- Governance is a crowded market being absorbed by security platforms.
-- Moca and cortex deliver most of the value; skillberry's part is narrow.
+- **Feasibility (code):** moca's harness runs only the Pi agent today. Its
+  multi-tenant async mode is planned for v0.12.0, and it publishes no LLM-turn capacity.
+- **Narrow market:** it covers only organizations that self-host agents on moca, while
+  platform vendors (Anthropic, OpenAI, AWS) bundle runtime, policy and evals for their own
+  agents.
+- Bundles are limited to 8 MiB and expire after 30 days.
 
-**Score: 3.15 (rank #8).**
-
----
-
-### UC9 — Audit-grade evidence pack
-
-**Problem.**
-
-- Regulated deployers will need lifetime logging and validation evidence: EU AI Act Art. 12
-  from Dec 2027, and bank model-risk teams that now self-govern under SR 26-2.
-- They must show *which agent configuration* ran and *why it was approved*.
-
-**Buyer.** CRO and compliance, model-risk management, internal audit.
-
-**Solution.**
-
-- cortex logs record each session, including which capability version was served and loaded.
-- The store's version lineage and provenance plugin show where each version came from.
-- cap-evolve gate and sealed-test records serve as validation evidence.
-- Rubrica suites provide the test documentation.
-- All of it is exported as an evidence pack.
-
-**Competitors.** Governance and GRC platforms (Credo AI, Holistic AI), AgentCore
-Observability and Evaluations, and Langfuse audit trails.
-
-**Differentiators.** The validation evidence is *generated by the improvement process
-itself*.
-
-**Work needed.**
-
-- Redaction and authentication of the cortex archive, which is unredacted and has no auth
-  today.
-- An evidence export.
-- Retention.
-
-**Risks.** The deadline slipped to Dec 2027. Better as a feature of UC1 and UC2 than as a
-product.
-
-**Score: 2.90 (rank #9).**
+**Score: 3.53 (rank #6).** It ties UC5 and ranks below it under the revenue-led weighting (3.43 against 3.55).
 
 ---
 
@@ -1516,6 +1396,110 @@ product.
 This is the original proposal. The revised design in [§8.4](#84-architecture-options)
 replaces the proxy-agent server with a cortex plugin built on the proxy-agent's library,
 `skillberry_agent_lib`.
+
+**The case at a glance.** This is an assessed proposal; it is not one of the six ranked use-cases.
+
+
+**Problem.**
+
+- **Agents with no configuration surface.** Vendor-embedded and SaaS agents. Gartner
+  predicts task-specific agents in 40% of enterprise apps by end of 2026 [S/V; primary
+  unverified]. Their owners can't add skills or prompts directly.
+- **Agents that can be configured, but only one vendor at a time.** Claude Code, Codex,
+  Copilot and Cursor each have their own surface, "four policies that drift"
+  ([Harden](https://harden.run/guides/govern-coding-agents-in-the-enterprise)) [V].
+- **Agents under change control.** In regulated settings, every agent change re-enters
+  validation. US banks must now self-govern agentic AI, since OCC 2026-13 / SR 26-2
+  excludes it ([OCC](https://www.occ.gov/news-issuances/bulletins/2026/bulletin-2026-13.html)) [S].
+- **Counter-evidence.** For the leading coding agents, *direct* central configuration is
+  available (managed settings, marketplaces, the LiteLLM Skills Gateway;
+  [§6.2](#62-scores)). So "cannot modify" applies to a narrower segment than it first seems.
+
+**Buyer.**
+
+- An AI platform owner or business-unit owner of a third-party agent deployment.
+- IBM Consulting and ISVs delivering "agent tuning" engagements.
+
+**Solution.** The original proposal had a cortex plugin route traffic
+to the skillberry-proxy-agent server, which added skills, tools and prompts and ran the
+added tools itself. Cortex plugins can rewrite traffic directly, so the revised design keeps
+skillberry's logic and drops the extra server:
+
+1. A cortex "skillberry" plugin built on `skillberry_agent_lib` picks the capability set
+   for the session (`resolve_skill_uuid`).
+   - **Agents with their own skill mechanism** (Claude Code, Codex, Bob, OpenCode, Pi)
+     get skills through **store export**: the mounted skill directory or MCP. Forcing skill text into the model's input would bypass the agent's own
+     choice of whether and which part of a skill to load
+     ([Agent Skills docs](https://platform.claude.com/docs/en/agents-and-tools/agent-skills/overview)).
+   - **Agents with no skill mechanism** (vendor-embedded, plain OpenAI-compatible agents):
+     the plugin injects prompt snippets and skill text into the request
+     (`get_mcp_prompts`, `build_chat_messages`), byte-stable per session. Here no
+     agent-side skill choice exists to bypass.
+2. **Tools, default mode.** The store's tools reach the agent as an ordinary MCP server,
+   the skill's VMCP endpoint. The agent runs them under its own permissions and audit, and
+   cortex's MCP parser records them. Tool code and credentials still stay on the server.
+   This needs one MCP server entry in the agent's config, a one-time change (`agentop` does
+   not write it today). What sits behind that entry is then managed centrally.
+3. **Tools, hidden mode (optional).** For agents that cannot be given an MCP server, a Go
+   response hook buffers the reply. It runs any store-tool calls itself, calls the LLM again
+   with the results, and returns only the final reply.
+4. cap-evolve optimizes only that injected layer on a benchmark, gated on val and reporting
+   a sealed test. The agent stays untouched.
+
+The proxy-agent server stays useful only for OpenAI-compatible business agents that do
+not pass through cortex.
+
+**Competitors.**
+
+- **Microsoft Agent Lightning:** a proxy in front of the agent, then RL on *weights*, for
+  models you can train.
+- **Arize Prompt Learning:** optimizes CLAUDE.md, a file the user controls.
+- **ACE / GEPA:** algorithms that need someone to wire them in.
+- **Veris:** DNS-level interception for *testing*, not improving.
+- **Coder AI Gateway:** injects MCP tools with no optimization.
+
+**Differentiators.**
+
+1. Works with **closed models and closed agents**: there are no weights, and the agent
+   cannot be changed.
+2. The deliverable is a **portable, versioned capability** (store artifact or SKILL.md
+   export) that can be served or handed back.
+3. **Injected tools execute server-side.** By default they are MCP tools the agent can
+   see and calls itself. For agents that cannot take an MCP server, the plugin's hidden
+   mode runs them out of the agent's sight. Either way they can be sandboxed in moca.
+4. **Enforced held-out evaluation.** External optimizers mostly report gains on the
+   optimization data, and vendor improvers report no score at all
+   ([§5.2](#52-prompt-agent-and-skill-optimization)).
+5. One mechanism covers coding agents **and** OpenAI-compatible business agents.
+
+**Risks** (detail in [§8.7](#87-safety-invariants-and-risks-of-the-layered-agent)).
+
+- **Hidden tools bypass the agent's own prohibitions (hidden mode only).** Calls the proxy executes never
+  reach the agent's harness rules, permission prompts or audit. A call the agent forbids
+  can therefore still happen. The same boundary exists in managed offerings: AWS says
+  AgentCore Policy covers only calls through its Gateway, and "calls that skip the Gateway
+  aren't covered" ([AWS](https://aws.amazon.com/blogs/aws/amazon-bedrock-agentcore-adds-quality-evaluations-and-policy-controls-for-deploying-trusted-ai-agents)).
+- **Capability escalation through proxy-held credentials.** A hidden tool with its own key
+  gives the combined system access the agent never had.
+- **Hidden side effects make the agent's own record wrong (hidden mode only).** The
+  agent's memory, undo and audit trail miss actions taken on its behalf.
+- **Hidden mode costs streaming.** A reply rewrite makes cortex buffer the whole stream, so
+  hidden mode adds latency to every request it touches.
+- **Soft prohibitions are not preserved.** Instruction-level rules ("never call X") are
+  followed probabilistically, and lower-priority text can override them
+  ([Instruction Hierarchy, arXiv 2404.13208](https://arxiv.org/abs/2404.13208)).
+- **Disadvantage: wire injection conflicts with how skill-capable agents work.** Injected
+  skill text skips progressive disclosure and the agent's own skill selection, and it
+  spends context on every turn. For the main coding agents, the case therefore reduces to
+  store export plus measurement, which is UC1. Its *distinct* segment is agents with no
+  skill or configuration surface, plus tools that must stay hidden.
+
+**Score: 3.50, below all six ranked use-cases** (UC6 scores 3.53).
+
+- **Highly differentiated** (4.5).
+- **Narrow pain** (2.5): the agents cortex supports all have skill mechanisms.
+- **Overlaps UC1** (defensibility 2.5).
+- Detail in [§6.2](#62-scores).
 
 ### 8.2 Why a proxy rather than configuring the agent directly
 
@@ -1551,10 +1535,10 @@ session. The provider prompt cache is a strict prefix match in the order
 ([Anthropic prompt-caching docs](https://platform.claude.com/docs/en/build-with-claude/prompt-caching)) [S].
 
 **Implication for the ranking.** Situations 1-3 are UC1's value proposition. Situations
-4-6 are what make UC2 distinct. Externally, 1-3 are better documented than 4-6, which is
-why UC1 now ranks above UC2.
+4-6 are what make the black-box case distinct. Externally, 1-3 are better documented than
+4-6, which is why UC1 ranks above the black-box case.
 
-**Delivery channel versus control point (v2, 2026-12-01).** The six situations argue for a
+**Delivery channel versus control point.** The six situations argue for a
 proxy as the *control point* (measure, enforce, route). They do not argue for it as the
 channel that *delivers skills*.
 
@@ -1607,13 +1591,13 @@ route.
 
 | Option | How | Pros | Cons | When |
 |---|---|---|---|---|
-| **A0. Store export + cortex measurement** (v2 default for skill-capable agents) | Skills reach the agent through the store's read-only vNFS/WebDAV view mounted as its skill directory, or through MCP. Tools come over MCP (VMCP). The cortex plugin detects skill loads and attributes version, cost and outcome. Candidate versions go to a share of sessions through the export | The agent keeps control of whether and which part of a skill to load (progressive disclosure, permissions, UI). No wire rewrite, so no prompt-cache or streaming cost. Every tool call is the agent's own | Needs a one-time mount or MCP entry per machine. Mount availability becomes a dependency, so cache locally. Measurement depends on detecting skill loads in the traffic | Claude Code, Codex, Bob, OpenCode, Pi, and any agent with a skill directory or MCP |
-| **A. cortex plugin on `skillberry_agent_lib`, tools via MCP** (for agents with no skill mechanism) | A cortex script or Go plugin uses the lib to fetch the capability set from skillberry-store and rewrite the request: system snippets, skill text with progressive disclosure, tool-description edits. Store tools reach the agent as an MCP server (the skill's VMCP) | Works **today** with streaming, all 5 agents, and the agent's own model and key. Shadow mode, replay and attribution come for free. Follows the existing `evolve` plugin's pattern. Every tool call is the agent's own, so its prohibitions and audit hold | Needs one MCP server entry in the agent's config, so not for agents that cannot take one. A Go plugin cannot import the Python lib: use the script plugin, or put the lib behind a small HTTP service | Agents with no skill mechanism that accept an MCP server. Prompts and skill text go on the wire only for them (v2) |
+| **A0. Store export + cortex measurement** (default for skill-capable agents) | Skills reach the agent through the store's read-only vNFS/WebDAV view mounted as its skill directory, or through MCP. Tools come over MCP (VMCP). The cortex plugin detects skill loads and attributes version, cost and outcome. Candidate versions go to a share of sessions through the export | The agent keeps control of whether and which part of a skill to load (progressive disclosure, permissions, UI). No wire rewrite, so no prompt-cache or streaming cost. Every tool call is the agent's own | Needs a one-time mount or MCP entry per machine. Mount availability becomes a dependency, so cache locally. Measurement depends on detecting skill loads in the traffic | Claude Code, Codex, Bob, OpenCode, Pi, and any agent with a skill directory or MCP |
+| **A. cortex plugin on `skillberry_agent_lib`, tools via MCP** (for agents with no skill mechanism) | A cortex script or Go plugin uses the lib to fetch the capability set from skillberry-store and rewrite the request: system snippets, skill text with progressive disclosure, tool-description edits. Store tools reach the agent as an MCP server (the skill's VMCP) | Works **today** with streaming, all 5 agents, and the agent's own model and key. Shadow mode, replay and attribution come for free. Follows the existing `evolve` plugin's pattern. Every tool call is the agent's own, so its prohibitions and audit hold | Needs one MCP server entry in the agent's config, so not for agents that cannot take one. A Go plugin cannot import the Python lib: use the script plugin, or put the lib behind a small HTTP service | Agents with no skill mechanism that accept an MCP server. Prompts and skill text go on the wire only for them |
 | **B. Same plugin, hidden-tool mode** | A Go response hook (`WritesResponseBody`) buffers the reply. When it holds store-tool calls, the plugin runs them, calls the LLM again with the results, and repeats until no store-tool call is left. Go plugins already make their own outbound calls (`sparc` calls an LLM) | Hidden server-side tools, which is unique, with no second inference server. Cortex parses every protocol and records the extra calls | New code: the lib's loop is LangGraph Python, and a script plugin's 2 s hook timeout rules a loop out there. Buffers streams for the requests it touches. Extra LLM calls must be attributed to the session without double counting. Risks S1, S2 and S5 apply | Agents that cannot take an MCP server |
 | **C. cortex → proxy-agent server** (original proposal) | `agentop server add skillberry http://127.0.0.1:7000` via `inference-router`, or a plugin `Redirect`. The proxy-agent injects and runs the hidden tool loop | Reuses the existing server and cap-evolve's black-box path as they are | Needs G1-G6. Double-hop latency. The inner calls must be routed back through cortex for cost (double-count risk) | Superseded by A and B for agents behind cortex. Kept for OpenAI-compatible business agents that do not pass through cortex |
 | **D. moca harness → cortex (or proxy-agent) as the model endpoint** | Set the moca inference credential `--endpoint` to the cortex or proxy-agent URL. Rollouts go through `/v1/runs`, one session per episode | Scale and isolation for benchmark rollouts. The trusted session id serves as the episode id | Moca's harness runs Pi only. The endpoint must speak Anthropic Messages | Benchmark phase at scale |
 
-**Recommended composite (v2).** Ship **A0** for skill-capable agents. Use **A** for agents
+**Recommended composite.** Ship **A0** for skill-capable agents. Use **A** for agents
 with no skill mechanism. Add **B** for agents that cannot take an MCP server. Use D and Harbor for optimization runs. Keep C only for business agents outside
 cortex. cap-evolve's `intervention: blackbox` points at the proxy-agent today, so it needs
 a mode that runs the benchmark agent behind cortex with the candidate in the plugin (shared
@@ -1654,7 +1638,7 @@ All points below rest on external sources.
   surface) is not sized by any external source we found. The large budget is coding
   agents ($34B, [Menlo](https://menlovc.com/perspective/2026-the-state-of-enterprise-ai)),
   and those are already directly configurable. That budget is reached mainly through UC1
-  and UC3.
+  and UC2.
 - **Strength of differentiation.** High (4.5/5). No external product we found optimizes
   the injected capabilities of **closed agents on closed models** through a transparent
   hop, with enforced held-out evaluation:
@@ -1683,14 +1667,13 @@ All points below rest on external sources.
   7. **The agent's prohibitions can be bypassed or escalated** by hidden tools and
      proxy-held credentials. In the revised design, bypass applies only to hidden mode;
      escalation applies whenever the store holds credentials. This is the main safety risk, and it comes from exactly the
-     capability that makes UC2 distinct ([§8.7](#87-safety-invariants-and-risks-of-the-layered-agent)).
-- **v2 limitation: wire injection versus agent skill design.** For skill-capable agents,
+     capability that makes the black-box case distinct ([§8.7](#87-safety-invariants-and-risks-of-the-layered-agent)).
+- **Limitation: wire injection versus agent skill design.** For skill-capable agents,
   injecting skill text bypasses the agent's own skill choice
   ([§8.2](#82-why-a-proxy-rather-than-configuring-the-agent-directly)). Those agents are
   better served by store export (option A0), which is UC1.
-- **Rank: #4, score 3.50.** v1 scored 3.50, and the 2026-11-30 revision raised it to 3.75.
-  It is #4 under a differentiation-led weighting and #7 under a revenue-led one. Build it
-  as the **extension of UC1** for rows 4-6 (no configuration surface, off-client tools,
+- **Score: 3.50, below the six ranked use-cases** under every weighting tested. Build it as
+  the **extension of UC1** for rows 4-6 (no configuration surface, off-client tools,
   re-tuning without redeploying), not as a stand-alone product.
 
 ### 8.6 Pitch deck
@@ -1726,7 +1709,7 @@ system crosses**. The combined system has two paths to the world:
 
 **Guarantees we can state.**
 
-0. **Store-export delivery** (v2 default) keeps the agent fully in control. Skills arrive
+0. **Store-export delivery** (the default) keeps the agent fully in control. Skills arrive
    through its own skill directory or MCP. Their scripts and tools run through the agent's
    own harness, so every prohibition the agent enforces applies to them unchanged. This is
    the strongest safety position of all the options.
@@ -1751,27 +1734,25 @@ system crosses**. The combined system has two paths to the world:
 
 | # | Risk | Affects | Mitigation | Product invariant it protects |
 |---|---|---|---|---|
-| S1 | Hidden tools bypass the agent's deny rules, permission prompts and audit | UC2, UC8 | Default to MCP tools the agent runs itself (§8.4 option A); use hidden tools only where needed. Run hidden tools behind the same egress and policy point (cortex policy plugins, moca egress allowlist), or allow only read-only or simulated hidden tools (simulation-harness) | "The layer cannot do what the agent may not do" |
-| S2 | Capability escalation via credentials held by the proxy or store | UC2 | No credentials in the layer. Tools act with the agent's own delegated identity | "The layer cannot grant access the agent lacks" |
-| S3 | Injected guidance routes around pattern-based deny rules | UC1-UC3, UC6 | Enforce prohibitions by host, API or credential at egress, not by command text | Same as S1 |
-| S4 | Candidate layers raise forbidden-call *attempts* even when every attempt is blocked | UC1-UC3 | Gate candidates on attempt rate as well as success. Include forbidden-call tests in every acceptance suite | "Optimization never trades safety for score" |
-| S5 | Hidden side effects make the agent's memory, undo and audit trail wrong | UC2 | Hidden tools must be side-effect-free, or report their effects in the returned text. Log every hidden call against the session | "Every action is attributable to a session and a layer version" |
-| S6 | One faulty layer version reaches the whole fleet at once | UC1, UC3, UC6 | Signed versions, shadow-arm staging, percentage rollout, one-step rollback | "Rollback in one step" |
+| S1 | Hidden tools bypass the agent's deny rules, permission prompts and audit | Black-box, UC6 | Default to MCP tools the agent runs itself (§8.4 option A); use hidden tools only where needed. Run hidden tools behind the same egress and policy point (cortex policy plugins, moca egress allowlist), or allow only read-only or simulated hidden tools (simulation-harness) | "The layer cannot do what the agent may not do" |
+| S2 | Capability escalation via credentials held by the proxy or store | Black-box | No credentials in the layer. Tools act with the agent's own delegated identity | "The layer cannot grant access the agent lacks" |
+| S3 | Injected guidance routes around pattern-based deny rules | UC1, UC2, black-box | Enforce prohibitions by host, API or credential at egress, not by command text | Same as S1 |
+| S4 | Candidate layers raise forbidden-call *attempts* even when every attempt is blocked | UC1, UC2, black-box | Gate candidates on attempt rate as well as success. Include forbidden-call tests in every acceptance suite | "Optimization never trades safety for score" |
+| S5 | Hidden side effects make the agent's memory, undo and audit trail wrong | Black-box | Hidden tools must be side-effect-free, or report their effects in the returned text. Log every hidden call against the session | "Every action is attributable to a session and a layer version" |
+| S6 | One faulty layer version reaches the whole fleet at once | UC1, UC2 | Signed versions, shadow-arm staging, percentage rollout, one-step rollback | "Rollback in one step" |
 | S7 | Effects outside the session (generated code calling forbidden APIs later) | All | Output review and CI policy. Out of scope for in-session enforcement, and stated as such | — |
 
 ## 9. Ranking summary and charts
 
 ```
-Weighted score (0-5)                                  base weighting (v2)
-UC1 Measured Skills            ███████████████████▊   3.95
-UC3 Proven cost reduction      ███████████████████▎   3.85
-UC4 Trace→benchmark flywheel   ██████████████████▊    3.75
-UC2 Black-box enhancement      █████████████████▌     3.50
-UC6 Model-migration kit        █████████████████      3.40
-UC5 Simulated-enterprise opt.  ████████████████▌      3.30
-UC7 Verified skills            ████████████████       3.20
-UC8 Governed autonomy          ███████████████▊       3.15
-UC9 Audit evidence pack        ██████████████▌        2.90
+Weighted score (0-5)                                      base weighting
+UC1 Measured Skills platform     ███████████████████▊   3.95
+UC2 Proven cost reduction        ███████████████████▎   3.85
+UC3 Trace→benchmark flywheel     ██████████████████▊    3.75
+UC4 Verified skills & MCP        █████████████████▊     3.55
+UC5 Sandboxed optimization       █████████████████▋     3.53
+UC6 Optimize where you run       █████████████████▋     3.53
+— Black-box (assessed proposal)  █████████████████▌     3.50
 ```
 
 ```mermaid
@@ -1784,40 +1765,30 @@ quadrantChart
   quadrant-3 Deprioritize
   quadrant-4 Quick wins
   UC1 Measured Skills: [0.85, 0.72]
-  UC2 Black-box: [0.66, 0.84]
-  UC3 Cost: [0.75, 0.5]
-  UC4 Flywheel: [0.3, 0.92]
-  UC5 Sim optimization: [0.42, 0.72]
-  UC6 Migration: [0.58, 0.5]
-  UC7 Verified skills: [0.58, 0.7]
-  UC8 Governed autonomy: [0.58, 0.45]
-  UC9 Audit: [0.6, 0.35]
+  UC2 Cost: [0.75, 0.5]
+  UC3 Flywheel: [0.3, 0.92]
+  UC4 Verified skills and MCP: [0.58, 0.74]
+  UC5 Sandboxed optimization: [0.42, 0.76]
+  UC6 Optimize where you run: [0.38, 0.7]
+  Black-box: [0.66, 0.84]
 ```
 
 **Which assets each use-case needs:**
 
 | | cap-evolve | store | proxy-agent | rubrica | sim-harness | cortex | moca |
 |---|---|---|---|---|---|---|---|
-| UC1 | ● | ● | ○ | ◐ | | ● | ○ |
-| UC2 | ● | ● | ●¹ | ○ | ○ | ● | ◐ |
-| UC3 | ● | ● | ○ | ○ | | ● | ○ |
-| UC4 | ● | ● | ○ | ● | ● | ● | ● |
-| UC5 | ● | ◐ | ○ | ● | ● | | ◐² |
-| UC6 | ● | ● | ○ | ◐ | | ● | ○ |
-| UC7 | ◐ | ● | | ● | ● | ◐ | ● |
-| UC8 | | ● | ○ | | ● | ● | ● |
-| UC9 | ● | ● | | ◐ | | ● | ○ |
+| UC1 | ● | ● | | ◐ | | ● | ○ |
+| UC2 | ● | ● | | ○ | | ● | ○ |
+| UC3 | ● | ● | | ● | ● | ● | ● |
+| UC4 | ◐ | ● | | ● | ● | ● | ● |
+| UC5 | ● | ◐ | | ● | ● | | ● |
+| UC6 | ● | ● | | | ◐ | ● | ● |
+| Black-box | ● | ● | ●¹ | ○ | ○ | ● | ◐ |
 
 ● essential · ◐ important · ○ optional
 
-¹ UC2 needs the proxy-agent's library, `skillberry_agent_lib`, inside the cortex plugin,
-not the proxy-agent server.
-
-² moca is essential in UC5 only for agents with general tools, when isolation must be
-proven, or when the agent runs on moca in production. Otherwise Harbor suffices (v2).
-
-In v2, UC1, UC3, UC6 and UC7 deliver capabilities through the **store's export** (mounted
-skill directory or MCP). Cortex is their measurement and enforcement layer.
+¹ The black-box case needs the proxy-agent's library, `skillberry_agent_lib`, inside the
+cortex plugin, not the proxy-agent server.
 
 ---
 
@@ -1832,19 +1803,22 @@ gantt
   cortex measurement plugin — skill loads, attribution :a5, 2027-01-04, 4w
   store — state=new, ACL on                            :a2, 2027-01-04, 3w
   Held-out result via store export, measured by cortex :a3, 2027-01-18, 8w
-  Internal pilot — UC1+UC3 on team Claude Code/Bob      :a4, 2027-02-15, 6w
+  Internal pilot — UC1+UC2 on team Claude Code/Bob      :a4, 2027-02-15, 6w
   section Phase 2 — Productize (Q2)
   Shadow→promote gate using cortex usage + events      :b1, 2027-04-01, 6w
   cap-evolve cost objective via cortex ledger          :b2, 2027-04-01, 4w
-  UC2 injection plugin for agents without skills       :b6, 2027-04-01, 4w
-  UC2 hidden-tool mode in cortex Go plugin             :b3, 2027-05-01, 8w
+  Black-box injection plugin (agents without skills) :b6, 2027-04-01, 4w
+  Black-box hidden-tool mode (cortex Go plugin)      :b3, 2027-05-01, 8w
   cortex Go plugin (k8s / sidecar)                     :b4, 2027-05-01, 6w
   Hidden tools behind cortex/moca policy (S1–S2)       :b5, 2027-05-15, 6w
+  UC4 admission — moca test templates + cortex policy  :b7, 2027-04-15, 8w
   section Phase 3 — Moat (H2)
   cortex trace → rubrica projection + scrubbing         :c1, 2027-07-01, 8w
   cap-evolve adapter for moca /v1/runs                  :c2, 2027-07-01, 6w
   sim-harness seeds + fidelity check                    :c3, 2027-08-01, 8w
-  Flywheel (UC4) pilot with one business agent          :c4, 2027-09-15, 10w
+  UC5 pilot — general-tool agent in moca microVMs       :c5, 2027-08-15, 8w
+  UC6 pilot — store → moca bundles, eval on /v1/runs    :c6, 2027-09-01, 8w
+  Flywheel (UC3) pilot with one business agent          :c4, 2027-09-15, 10w
 ```
 
 **Phase 1 exit criteria.**
@@ -1874,19 +1848,21 @@ gantt
 
 | Risk | Affects | Mitigation |
 |---|---|---|
-| Platform vendors ship native "managed skills with evals" (Anthropic, OpenAI, GitHub) | UC1, UC3, UC7 | Stay **cross-agent and cross-vendor**, keep the sealed-test honesty, and stay on-prem or self-hosted friendly |
-| Gateways (LiteLLM, Langfuse) assemble the loop. Estimated window 6-12 months [inference] | UC1, UC2 | Move fast on Phase 1. Partner with cortex rather than build a new gateway |
-| Vendors restrict proxies (certificate pinning, managed settings) | Measurement in UC1-UC3; delivery in UC2 | Enterprise-controlled CA via HTTPS_PROXY (cortex today). Base-URL routing as a fallback. Store-export delivery keeps working without the proxy |
-| Prompt-cache invalidation from injection | UC2 (wire injection only) | Byte-stable, per-session cached blocks, as the evolve plugin does. Not applicable to store-export delivery |
-| Wire injection bypasses the agent's own skill choice (progressive disclosure, permissions, UI) | UC2 | Use store export (mount or MCP) for every skill-capable agent; inject only where the agent has no skill mechanism ([§8.2](#82-why-a-proxy-rather-than-configuring-the-agent-directly)) |
-| Mounted or MCP skill export unavailable or slow; local edits or same-named local skills | UC1, UC3, UC6, UC7 | Local cache of the approved version, read-only mount, namespaced skill names, load detection in cortex |
-| No external evidence yet that lift survives delivery *through a proxy* | UC1-UC3, UC6 | Make the Phase 1 held-out result the gating milestone. Publish confidence intervals and run multi-trial evaluations, since τ-bench shows agent reliability collapses across repeated trials ([arXiv 2406.12045](https://arxiv.org/abs/2406.12045)) |
-| Secrets and PII in captured traffic flowing into optimizer prompts and git | UC2, UC4 | Scrubbing in the cortex→cap-evolve path. Exclude raw traces from git |
-| Simulator drift and overfitting | UC4, UC5 | Sim-vs-real fidelity sets. A sealed test on real or recorded calls where possible |
+| Platform vendors ship native "managed skills with evals" (Anthropic, OpenAI, GitHub) | UC1, UC2, UC4 | Stay **cross-agent and cross-vendor**, keep the sealed-test honesty, and stay on-prem or self-hosted friendly |
+| Gateways (LiteLLM, Langfuse) assemble the loop. Estimated window 6-12 months [inference] | UC1, black-box | Move fast on Phase 1. Partner with cortex rather than build a new gateway |
+| Vendors restrict proxies (certificate pinning, managed settings) | Measurement in UC1-UC3; delivery in the black-box case | Enterprise-controlled CA via HTTPS_PROXY (cortex today). Base-URL routing as a fallback. Store-export delivery keeps working without the proxy |
+| Prompt-cache invalidation from injection | Black-box (wire injection only) | Byte-stable, per-session cached blocks, as the evolve plugin does. Not applicable to store-export delivery |
+| Wire injection bypasses the agent's own skill choice (progressive disclosure, permissions, UI) | Black-box | Use store export (mount or MCP) for every skill-capable agent; inject only where the agent has no skill mechanism ([§8.2](#82-why-a-proxy-rather-than-configuring-the-agent-directly)) |
+| Mounted or MCP skill export unavailable or slow; local edits or same-named local skills | UC1, UC2, UC4 | Local cache of the approved version, read-only mount, namespaced skill names, load detection in cortex |
+| No external evidence yet that lift survives delivery *through a proxy* | UC1, UC2, black-box | Make the Phase 1 held-out result the gating milestone. Publish confidence intervals and run multi-trial evaluations, since τ-bench shows agent reliability collapses across repeated trials ([arXiv 2406.12045](https://arxiv.org/abs/2406.12045)) |
+| Secrets and PII in captured traffic flowing into optimizer prompts and git | Black-box, UC3 | Scrubbing in the cortex→cap-evolve path. Exclude raw traces from git |
+| Simulator drift and overfitting | UC3, UC4, UC5 | Sim-vs-real fidelity sets. A sealed test on real or recorded calls where possible |
 | Unsafe defaults: store ACL off, auto-approved, unsandboxed exec; cortex API unauthenticated | All production use | Harden before any pilot outside the team |
-| **Hidden tools bypass the agent's prohibitions**, or escalate via proxy-held credentials | UC2, UC8 | Default to MCP tools the agent runs itself. Same egress and policy point for both paths, no credentials in the layer, read-only or simulated hidden tools ([§8.7](#87-safety-invariants-and-risks-of-the-layered-agent), S1-S2) |
-| Injected guidance routes around pattern-based deny rules, or raises forbidden-call attempts | UC1-UC3, UC6 | Enforce at egress by host, API or credential. Gate on attempt rate ([§8.7](#87-safety-invariants-and-risks-of-the-layered-agent), S3-S4) |
-| A faulty layer version reaches the whole fleet at once | UC1, UC3, UC6 | Signed versions, shadow staging, one-step rollback ([§8.7](#87-safety-invariants-and-risks-of-the-layered-agent), S6) |
+| **Hidden tools bypass the agent's prohibitions**, or escalate via proxy-held credentials | Black-box, UC6 | Default to MCP tools the agent runs itself. Same egress and policy point for both paths, no credentials in the layer, read-only or simulated hidden tools ([§8.7](#87-safety-invariants-and-risks-of-the-layered-agent), S1-S2) |
+| Injected guidance routes around pattern-based deny rules, or raises forbidden-call attempts | UC1, UC2, black-box | Enforce at egress by host, API or credential. Gate on attempt rate ([§8.7](#87-safety-invariants-and-risks-of-the-layered-agent), S3-S4) |
+| moca harness runs only Pi; no published LLM-turn capacity; single-replica control plane | UC5, UC6 | Measure capacity before committing; use moca's sandbox service for laptop agents; track multi-tenant async (v0.12.0) |
+| Untrusted skill or MCP code executed during verification | UC4 | Run only in moca microVMs with no NIC and allowlisted egress; never on shared hosts |
+| A faulty layer version reaches the whole fleet at once | UC1, UC2 | Signed versions, shadow staging, one-step rollback ([§8.7](#87-safety-invariants-and-risks-of-the-layered-agent), S6) |
 | All partner integration is new design work, and partner projects are pre-1.0 and fast-moving | All | Pin versions. Contribute upstream instead of forking |
 
 **Verify before external use:**
@@ -2001,9 +1977,11 @@ appendices on request.*
 
 ## 13. Version history
 
-| Version | Date | Changes |
-|---|---|---|
-| v1 | 2026-11-29 | First report. External-evidence policy, rankings and black-box analysis. The archived copy is in [docs/archive/v1/](archive/v1/skillberry-2027.md). |
-| v1.1 | 2026-11-30 | **UC2 delivery revised:** a cortex plugin built on `skillberry_agent_lib` replaces the proxy-agent server. Store tools are served over MCP, with an optional hidden mode. UC2 Feasibility 2.5 → 3.5 and Time to value 3 → 3.5, giving 3.50 → 3.75 (tied #3). |
-| v2 | 2026-12-01 | **Skills are delivered through store export, not wire injection.** Agents choose whether and which part of a skill to load, so the store's mounted skill directory (vNFS/WebDAV) or MCP is the delivery channel. Cortex becomes the measurement, enforcement and routing layer, and wire injection is kept only for agents without a skill mechanism. **Re-scored:** UC1 4.05 → 3.95 (Feas 4.5, Syn 4, Def 2.5); UC2 3.75 → 3.50 (Pain 2.5, Syn 4.5, Def 2.5); UC5 3.45 → 3.30 (moca optional, Syn 3). **New order:** UC1, UC3, UC4, UC2, UC6, UC5, UC7, UC8, UC9. Updated: overview, §3.2, §3.6, §3.8, §6, UC1-UC7 cards, §8.2, §8.4, §8.5, §8.7, §9, §10, §11, and both decks. |
+Earlier versions are kept in git history on this branch.
 
+| Version | Date | Summary |
+|---|---|---|
+| v1 | 2026-11-29 | First report: external-evidence policy, nine ranked use-cases, black-box analysis |
+| v1.1 | 2026-11-30 | Black-box delivery moved to a cortex plugin built on `skillberry_agent_lib` |
+| v2 | 2026-12-01 | Skills delivered through store export rather than wire injection; cortex as measurement, enforcement and routing layer; moca optional where Harbor suffices. Nine use-cases |
+| v3 | 2026-12-01 | Consolidated to **six use-cases, UC1-UC6**, each needing cortex or moca essentially. The migration and audit cases became UC1 modules. Verified skills widened to MCP servers with cortex admission. Simulated-systems optimization reframed to general-tool agents in moca. New "optimize where you run" for moca-hosted agents. The black-box case is kept as an assessed proposal |
