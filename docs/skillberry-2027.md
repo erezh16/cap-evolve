@@ -883,10 +883,10 @@ differentiators, the work needed, KPIs, and risks.
 
 ```mermaid
 sequenceDiagram
-  participant S as skillberry-store
   participant Dev as Developer agent (unmodified)
   participant CX as cortex (measure + enforce)
   participant LLM as Model
+  participant S as skillberry-store
   participant CE as cap-evolve (+ rubrica suite)
   S-->>Dev: skills via mounted skill dir (vNFS/WebDAV) or MCP — approved, or candidate for k% of sessions
   Dev->>CX: /v1/messages (agent chooses whether to load a skill)
@@ -1079,14 +1079,15 @@ biggest blocker to any optimization is having no benchmark that represents *your
 
 ```mermaid
 flowchart LR
-  T["cortex session archive<br/>(real Claude Code / Bob / agent traffic)"] -->|"scrub + project"| R["rubrica<br/>claims → scenarios → Harbor suites"]
+  A["Agents (unchanged)<br/>Claude Code / Bob / business agent"] --> T["cortex session archive<br/>(real traffic)"]
+  T -->|"scrub + project"| R["rubrica<br/>claims → scenarios → Harbor suites"]
   R -->|"OpenAPI per service"| SIM["simulation-harness<br/>stateful simulated backends"]
   R -->|"train / val / sealed test"| CE["cap-evolve<br/>optimize capability layer"]
   SIM --> M["moca harness / sandboxes<br/>parallel isolated rollouts"]
   CE --> M
   M --> CE
   CE -->|"gate-passed version"| S["skillberry-store"]
-  S -->|"serve via store export (mount / MCP)"| T
+  S -->|"serve via store export (mount / MCP)"| A
 ```
 
 1. Capture real sessions with cortex.
@@ -1606,22 +1607,21 @@ promotes the val-gated winner to `approved`.
 
 ```mermaid
 flowchart TB
-  subgraph OFF["Optimization (offline benchmark)"]
-    B["Benchmark tasks<br/>(curated / rubrica)"] --> CE["cap-evolve<br/>train → val gate → sealed test"]
-    CE -->|"candidate vN (state=new)"| S[(skillberry-store)]
-    CE -->|"rollouts (Harbor / moca /v1/runs)"| AG
-  end
   subgraph RUN["Agent path (benchmark & production)"]
-    S -->|"A0: skills via mounted dir / MCP"| AG
     AG["Unmodified agent<br/>Claude Code · Codex · Bob · business agent"] -->|"HTTPS_PROXY"| CX["cortex<br/>skillberry plugin<br/>(measure · enforce · inject)"]
+    S[(skillberry-store)] -->|"A0: skills via mounted dir / MCP"| AG
     CX -->|"version served per session"| S
     CX -->|"A: inject only for agents without skills"| LLM["LLM"]
     AG -->|"A: store tools via MCP"| S
     CX -.->|"B: hidden mode runs store tools"| S
     S -.->|"tool execution"| SBX["moca sandbox / sim-harness"]
-    CX -->|"traces, cost, version id"| CE
   end
-  CE -->|"promote winner (approved)"| S
+  subgraph OFF["Optimization (offline benchmark)"]
+    B["Benchmark tasks<br/>(curated / rubrica)"] --> CE["cap-evolve<br/>train → val gate → sealed test"]
+  end
+  CX -->|"traces, cost, version id"| CE
+  CE -->|"candidate vN (state=new) · promote winner"| S
+  CE -->|"rollouts (Harbor / moca /v1/runs)"| AG
 ```
 
 ### 8.5 Business-value assessment
