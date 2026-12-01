@@ -111,6 +111,22 @@ def test_artifact_stamp_detects_a_rewrite_but_not_a_read(tmp_path):
     assert mod._artifact_stamp(f) != s1              # a rewrite does
 
 
+def test_artifact_stamp_detects_a_same_size_rewrite_within_one_mtime_tick(tmp_path):
+    """Coarse kernel timestamps give two back-to-back writes the same mtime_ns; a same-size
+    rewrite must still change the stamp, or a correction is mistaken for a verification read."""
+    import os
+    mod = _adapter()
+    f = tmp_path / "1_x_output.xlsx"
+    t = 1_700_000_000_000_000_000
+    f.write_bytes(b"PK\x03\x04AAAA")
+    os.utime(f, ns=(t, t))
+    s1 = mod._artifact_stamp(f)
+    f.write_bytes(b"PK\x03\x04BBBB")                 # same size, different content
+    os.utime(f, ns=(t, t))                           # forced identical mtime
+    assert f.stat().st_size == 8 and f.stat().st_mtime_ns == t
+    assert mod._artifact_stamp(f) != s1
+
+
 # --- the loop's decision logic, simulated ------------------------------------------------
 
 
