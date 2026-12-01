@@ -1,8 +1,9 @@
 # ACP transport (`transport: acp` rows)
 
 **Contents:** [How it runs](#how-it-runs) · [Stop mapping](#stop-mapping) ·
-[Cost](#cost) · [Budgets](#budgets-per-iteration) · [Model selection](#model-selection) ·
-[Transcript](#transcript) · [Caveats from real agents](#caveats-from-real-agents)
+[Cost](#cost) · [Budgets](#budgets-per-iteration) · [Permissions](#permissions-fs-and-terminal) ·
+[Model selection](#model-selection) · [Transcript](#transcript) ·
+[Caveats from real agents](#caveats-from-real-agents)
 
 A registry row with `transport: acp` names an agent that speaks the
 [Agent Client Protocol](https://agentclientprotocol.com) (JSON-RPC 2.0 over stdio). run-optimizer
@@ -28,8 +29,8 @@ Exit codes: **0** for a turn that ended with any stopReason; **1** for a JSON-RP
 `initialize`/`session/new` failed, authentication required, no model or mode match). The agent's
 stderr is relayed live to run-optimizer's stderr.
 
-Agent→client requests: `session/request_permission` is answered by cap-evolve (allow once by
-default); anything the client did not advertise (`fs/*`, `terminal/*` unless the row enables
+Agent→client requests: `session/request_permission` is answered by cap-evolve's policy
+(below); anything the client did not advertise (`fs/*`, `terminal/*` unless the row enables
 them, and unknown extensions such as `_auth/status_update`) gets JSON-RPC `-32601`.
 
 ## Stop mapping
@@ -101,6 +102,31 @@ is the hard stop.
   non-native cap cannot act mid-turn (a warning, `acp.usd_cap_end_of_turn_only: true`).
 - `--timeout S`: cancelled after S seconds. Default none: a host-mode turn may run for hours.
 
+## Permissions, fs and terminal
+
+Every `session/request_permission` is decided by `cap_evolve.acp_client.default_policy`:
+
+- a shell command that detaches (`tail -f`, `nohup`, `disown`, `setsid`) or names the run's
+  `splits.json` / `rollouts/test` is **rejected**;
+- any path the request names outside the **allowed roots** (the workdir, plus `--allow-root` /
+  `$CAPEVOLVE_ACP_ALLOWED_ROOTS`) is **rejected, reads included**: everything the optimizer
+  needs is staged in its workdir, and the benchmark's own files (answers included) are not;
+- a sealed or protected path (gold files, the run's `splits.json`, `rollouts/test/`, files named
+  for a sealed test id, the spec's `protected_paths`) is **rejected**, read or write;
+- everything else is allowed once.
+
+The run comes from `--run-dir`, else `$CAPEVOLVE_RUN_DIR` (`cap-evolve run` and host.py export
+it), else the walk up from the workdir. Agents in unattended modes (`bypassPermissions`,
+opencode `build` with default permissions inside the cwd) do not ask, so this is an additional
+guard. The honesty guarantees stay in core.
+
+A row with `acp_client_fs: "true"` / `acp_client_terminal: "true"` advertises those client
+capabilities. cap-evolve then serves `fs/read_text_file` / `fs/write_text_file` under the same
+path rules, and `terminal/*` with cwd inside the workdir, output capped at `outputByteLimit`
+(truncated from the beginning) and no time ceiling of its own. Every terminal is killed when
+the session closes. No probed agent used either when advertised (2026-12-01), so no shipped row
+sets them.
+
 ## Model selection
 
 `--model M` is applied twice. Before spawn, the row's `acp_model_env` (if any) is set to M.
@@ -136,5 +162,7 @@ Probed 2026-11-30 (claude-agent-acp 0.113.0, opencode 1.19.6):
   (sealed test split, val-only gate) live in `cap_evolve` itself.
 - **Model ids differ per agent** (aliases vs `provider/model`), hence the matching rules and the
   hard failure.
+- opencode in `build` mode asks permission for any path outside its cwd (kind `other`) and,
+  with `permission: ask`, for edits and bash. It ends its turn on a rejected permission.
 - opencode advertises `authMethods` even when its provider config needs no login; cap-evolve
   only reports authentication when `session/new` is actually rejected for it.

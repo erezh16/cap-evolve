@@ -210,6 +210,19 @@ class AcpSession:
         # cleanups close() runs first (e.g. killing client-served terminals).
         self._handlers: dict[str, Callable[[dict], dict]] = {}
         self._close_hooks: list[Callable[[], None]] = []
+        # fs/* and terminal/* are served only when advertised, under the same path rules as
+        # permission requests: the policy's guard when it is one, else workdir containment.
+        guard = self.policy if isinstance(self.policy, AccessGuard) else AccessGuard(self.cwd)
+        self.guard = guard
+        if self.client_fs:
+            self._handlers["fs/read_text_file"] = lambda p: _fs_read(guard, p)
+            self._handlers["fs/write_text_file"] = lambda p: _fs_write(guard, p)
+        if self.client_terminal:
+            terms = _Terminals(guard, env=self.env)
+            self.terminals = terms
+            for name in ("create", "output", "wait_for_exit", "kill", "release"):
+                self._handlers[f"terminal/{name}"] = getattr(terms, name)
+            self._close_hooks.append(terms.close_all)
 
     # ---- lifecycle ---------------------------------------------------------------------
 
@@ -710,6 +723,286 @@ class AcpSession:
         if option_id is None:
             option_id = str((options[0] or {}).get("optionId")) if options else ""
         return {"outcome": {"outcome": "selected", "optionId": option_id}}
+
+
+# ---- the client-side guard (D6) and client-served fs/terminal (D7) ------------------------
+
+#: Shell commands that DETACH work from the turn instead of finishing it in the foreground
+#: (host.py's #431 near-miss detector reads the same list).
+DETACH_COMMAND_PATTERNS = ("tail -f", "nohup ", "disown", "setsid ")
+
+#: ``rawInput`` keys that carry a single path in the agents probed (claude adapter, opencode).
+_PATH_KEYS = ("file_path", "filepath", "filePath", "path", "notebook_path", "abs_path",
+              "target", "destination", "source", "old_path", "new_path")
+#: Tool-call kinds that write.
+_WRITE_KINDS = ("edit", "delete", "move")
+#: Device files a shell command may name wherever its workdir is (``2>/dev/null``): the claude
+#: adapter lists every path a command mentions in ``locations``, these included.
+_SYSTEM_PATHS = ("/dev/null", "/dev/zero", "/dev/stdin", "/dev/stdout", "/dev/stderr",
+                 "/dev/tty", "/dev/random", "/dev/urandom")
+
+
+def _within(path: Path, roots) -> bool:
+    for r in roots:
+        try:
+            path.relative_to(r)
+            return True
+        except ValueError:
+            continue
+    return False
+
+
+class AccessGuard:
+    """cap-evolve's permission policy for ACP agents (D6), usable as ``AcpSession(policy=…)``.
+
+    * Any request whose paths resolve outside the **allowed roots** (the workdir plus
+      ``extra_roots``) is rejected, reads included: an optimizer's world is its workdir, and the
+      first real open-agent run read the benchmark's answer file from outside it (docs/acp-agent.md
+      §5, consequence 6).
+    * Any path ``cap_evolve.sealed_paths.is_protected`` names (gold files, the run's splits.json,
+      rollouts/test, sealed-id files, the spec's protected_paths) is rejected, read or write.
+    * A shell command that detaches (``tail -f``, ``nohup``, ``disown``, ``setsid``) or names the
+      run's sealed files is rejected.
+    * Everything else is allowed once.
+
+    Agents in unattended modes may never ask, so this is an additional guard, not the honesty
+    guarantee: that stays in ``cap_evolve`` (sealed split, val-only gate).
+    """
+
+    def __init__(self, workdir, *, run_dir=None, project=None, extra_roots=(),
+                 protected_patterns=None):
+        self.workdir = Path(workdir).resolve()
+        self.run_dir = Path(run_dir).resolve() if run_dir else None
+        self.project = Path(project).resolve() if project else None
+        self.roots = [self.workdir] + [Path(r).resolve() for r in extra_roots if r]
+        self.protected_patterns = protected_patterns
+
+    # -- the checks --
+    def check_path(self, path, *, write: bool = False) -> str | None:
+        from . import sealed_paths
+        if str(path) in _SYSTEM_PATHS and not write:
+            return None
+        p = Path(str(path))
+        if not p.is_absolute():
+            p = self.workdir / p
+        try:
+            rp = p.resolve()
+        except OSError:
+            rp = p
+        if not _within(rp, self.roots):
+            what = "write" if write else "access"
+            return (f"cap-evolve: refusing to {what} {path} — outside the optimizer's workdir "
+                    f"({self.workdir}). Work only on the candidate in your working directory; "
+                    "everything you need is staged there (./INSTRUCTIONS.md, ./guidance/).")
+        return sealed_paths.is_protected(rp, run_dir=self.run_dir, project=self.project,
+                                         workdir=self.workdir,
+                                         protected_patterns=self.protected_patterns)
+
+    def check_command(self, command: str) -> str | None:
+        from . import sealed_paths
+        cmd = str(command or "")
+        for pat in DETACH_COMMAND_PATTERNS:
+            if pat in cmd:
+                return (f"cap-evolve: refusing `{pat.strip()}` — it detaches work from this turn. "
+                        "Run every command in the foreground and wait for it to finish.")
+        return sealed_paths.mentions_sealed_path(cmd, run_dir=self.run_dir)
+
+    # -- the policy --
+    def __call__(self, request: dict) -> tuple[str, str | None]:
+        tool = request.get("toolCall") or {}
+        kind = str(tool.get("kind") or "other")
+        raw = tool.get("rawInput") if isinstance(tool.get("rawInput"), dict) else {}
+        write = kind in _WRITE_KINDS
+        paths = [raw[k] for k in _PATH_KEYS if isinstance(raw.get(k), str) and raw.get(k)]
+        for d in raw.get("directories") or []:
+            if isinstance(d, str):
+                paths.append(d)
+        for loc in tool.get("locations") or []:
+            if isinstance(loc, dict) and loc.get("path"):
+                paths.append(str(loc["path"]))
+        # The command first: a detach attempt should be refused AS one (host.py's #431
+        # detector and the agent both read the reason), not for a path it happens to name.
+        command = raw.get("command")
+        if isinstance(command, list):
+            command = " ".join(str(c) for c in command)
+        if not command and kind == "execute":
+            command = tool.get("title")
+        if command:
+            reason = self.check_command(str(command))
+            if reason:
+                return "reject", reason
+        for path in paths:
+            reason = self.check_path(path, write=write)
+            if reason:
+                return "reject", reason
+        return "allow", None
+
+
+def default_policy(workdir, *, run_dir=None, project=None, extra_roots=(),
+                   protected_patterns=None) -> AccessGuard:
+    """The D6 policy for an optimizer running in ``workdir`` (see ``AccessGuard``)."""
+    return AccessGuard(workdir, run_dir=run_dir, project=project, extra_roots=extra_roots,
+                       protected_patterns=protected_patterns)
+
+
+def _fs_read(guard: AccessGuard, params: dict) -> dict:
+    path = params.get("path")
+    if not path:
+        raise AcpError(-32602, "fs/read_text_file: path is required")
+    reason = guard.check_path(path)
+    if reason:
+        raise AcpError(-32000, reason)
+    try:
+        text = Path(str(path)).read_text(encoding="utf-8", errors="replace")
+    except OSError as e:
+        raise AcpError(-32002, f"cannot read {path}: {e}") from e
+    line, limit = params.get("line"), params.get("limit")
+    if line is not None or limit is not None:
+        lines = text.splitlines(keepends=True)
+        start = max(0, int(line or 1) - 1)
+        end = start + int(limit) if limit is not None else None
+        text = "".join(lines[start:end])
+    return {"content": text}
+
+
+def _fs_write(guard: AccessGuard, params: dict):
+    path = params.get("path")
+    if not path:
+        raise AcpError(-32602, "fs/write_text_file: path is required")
+    reason = guard.check_path(path, write=True)
+    if reason:
+        raise AcpError(-32000, reason)
+    target = Path(str(path))
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(str(params.get("content") or ""), encoding="utf-8")
+    except OSError as e:
+        raise AcpError(-32002, f"cannot write {path}: {e}") from e
+    return None
+
+
+class _Terminal:
+    def __init__(self, proc: subprocess.Popen, limit: int | None):
+        self.proc = proc
+        self.limit = limit
+        self.buf = bytearray()
+        self.truncated = False
+        self.lock = threading.Lock()
+        self.reader = threading.Thread(target=self._read, daemon=True)
+        self.reader.start()
+
+    def _read(self) -> None:
+        assert self.proc.stdout is not None
+        try:
+            for chunk in iter(lambda: self.proc.stdout.read1(65536), b""):
+                with self.lock:
+                    self.buf.extend(chunk)
+                    if self.limit is not None and len(self.buf) > self.limit:
+                        # ACP: keep the most recent output, truncating from the beginning.
+                        del self.buf[:len(self.buf) - self.limit]
+                        self.truncated = True
+        except (OSError, ValueError):
+            pass
+
+    def exit_status(self) -> dict | None:
+        rc = self.proc.poll()
+        if rc is None:
+            return None
+        if rc < 0:
+            return {"exitCode": None, "signal": signal.Signals(-rc).name}
+        return {"exitCode": rc, "signal": None}
+
+    def kill(self) -> None:
+        if self.proc.poll() is None:
+            try:
+                os.killpg(self.proc.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError, OSError):
+                pass
+            try:
+                self.proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+
+
+class _Terminals:
+    """Client-served ``terminal/*`` (D7): commands run in the workdir with no time ceiling of
+    their own (the turn's ``timeout`` bounds them), output buffered up to ``outputByteLimit``,
+    and every terminal killed on ``close()``."""
+
+    def __init__(self, guard: AccessGuard, *, env: dict):
+        self.guard = guard
+        self.env = env
+        self.terms: dict[str, _Terminal] = {}
+        self.lock = threading.Lock()
+        self.n = 0
+
+    def _get(self, params: dict) -> _Terminal:
+        t = self.terms.get(str(params.get("terminalId")))
+        if t is None:
+            raise AcpError(-32602, f"unknown terminalId {params.get('terminalId')!r}")
+        return t
+
+    def create(self, params: dict) -> dict:
+        command = str(params.get("command") or "")
+        args = [str(a) for a in params.get("args") or []]
+        if not command:
+            raise AcpError(-32602, "terminal/create: command is required")
+        full = " ".join([command, *args])
+        reason = self.guard.check_command(full)
+        cwd = params.get("cwd") or str(self.guard.workdir)
+        reason = reason or self.guard.check_path(cwd)
+        if reason:
+            raise AcpError(-32000, reason)
+        env = dict(self.env)
+        for item in params.get("env") or []:
+            if isinstance(item, dict) and item.get("name"):
+                env[str(item["name"])] = str(item.get("value") or "")
+        argv = [command, *args] if args else ["/bin/sh", "-c", command]
+        limit = params.get("outputByteLimit")
+        try:
+            proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                    start_new_session=True)
+        except OSError as e:
+            raise AcpError(-32002, f"cannot start {command!r}: {e}") from e
+        with self.lock:
+            self.n += 1
+            tid = f"term_{self.n}"
+            self.terms[tid] = _Terminal(proc, int(limit) if limit is not None else None)
+        return {"terminalId": tid}
+
+    def output(self, params: dict) -> dict:
+        t = self._get(params)
+        with t.lock:
+            out = {"output": t.buf.decode("utf-8", errors="replace"), "truncated": t.truncated}
+        status = t.exit_status()
+        if status is not None:
+            out["exitStatus"] = status
+        return out
+
+    def wait_for_exit(self, params: dict) -> dict:
+        t = self._get(params)
+        t.proc.wait()
+        t.reader.join(5)
+        return t.exit_status() or {"exitCode": None, "signal": None}
+
+    def kill(self, params: dict) -> dict:
+        self._get(params).kill()
+        return {}
+
+    def release(self, params: dict) -> dict:
+        t = self._get(params)
+        t.kill()
+        with self.lock:
+            self.terms.pop(str(params.get("terminalId")), None)
+        return {}
+
+    def close_all(self) -> None:
+        with self.lock:
+            terms = list(self.terms.values())
+            self.terms.clear()
+        for t in terms:
+            t.kill()
 
 
 def _env_float(name: str, default: float) -> float:

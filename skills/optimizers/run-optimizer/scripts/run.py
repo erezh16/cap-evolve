@@ -445,6 +445,13 @@ def main(argv=None) -> int:
                         "agent reports no cost (0 allowed). Overrides the row's acp_price_in")
     p.add_argument("--price-out", type=float, default=None,
                    help="ACP rows: USD per million output tokens (see --price-in)")
+    p.add_argument("--run-dir", default=None,
+                   help="ACP rows: the run this step belongs to, for the permission policy's "
+                        "sealed-path rules (default $CAPEVOLVE_RUN_DIR, else found from the "
+                        "workdir)")
+    p.add_argument("--allow-root", action="append", default=None,
+                   help="ACP rows: an extra directory the agent may access besides its workdir "
+                        "(repeatable; also $CAPEVOLVE_ACP_ALLOWED_ROOTS, os.pathsep-separated)")
     p.add_argument("--list", action="store_true", help="list known optimizers and exit")
     args = p.parse_args(argv)
 

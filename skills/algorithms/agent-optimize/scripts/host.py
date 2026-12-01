@@ -114,7 +114,10 @@ _RETRYABLE_TERMINAL_REASONS = {"api_error"}
 #: claude-code specifically, but ``permission_denials`` is read from the CLI's own payload
 #: regardless of agent or registry row, so a near-miss on any other tool/CLI is still flagged
 #: instead of only visible in a raw transcript nobody was going to read.
-_DETACH_COMMAND_PATTERNS = ("tail -f", "nohup ", "disown", "setsid ")
+try:  # one list for this detector and the ACP permission policy that refuses them up front
+    from cap_evolve.acp_client import DETACH_COMMAND_PATTERNS as _DETACH_COMMAND_PATTERNS
+except ImportError:  # an older core without the ACP client
+    _DETACH_COMMAND_PATTERNS = ("tail -f", "nohup ", "disown", "setsid ")
 
 
 def _looks_like_a_detach_attempt(denial) -> bool:

@@ -964,6 +964,11 @@ def _cmd_run(argv):
         print(json.dumps({"step": "baseline", "error": proc.stderr[-1500:]}))
         return 1
     run_dir = _json_payload(proc.stdout)["run_dir"]
+    # The run every optimizer subprocess belongs to (D6 of docs/acp-agent.md): the ACP
+    # permission policy and the sealed-edit hook read it to know which splits.json /
+    # rollouts/test are sealed. Exported like CAPEVOLVE_HELPERS, so the algorithm, the
+    # conductor and the host inherit it through the environment they are given.
+    os.environ["CAPEVOLVE_RUN_DIR"] = str((workdir / run_dir).resolve())
 
     # Make the run self-describing: which spec/project/algorithm produced it. Without
     # this, a run started against the wrong spec leaves no artifact that says so.

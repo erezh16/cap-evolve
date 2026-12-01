@@ -120,6 +120,28 @@ def render_session_meta(raw, *, budget=None, usd=None):
     return rendered or None
 
 
+def agent_env_defaults(row: dict) -> dict:
+    """The row's ``acp_env``: env vars the agent is spawned with unless already set.
+
+    A single-quoted JSON object string, like ``acp_session_meta``. ``acp-opencode`` uses it to
+    turn on ``experimental.continue_loop_on_deny`` (via ``OPENCODE_CONFIG_CONTENT``, which
+    opencode merges over the user's ``OPENCODE_CONFIG``): without it a rejected permission
+    ENDS opencode's turn, so one refused peek outside the workdir cost a whole iteration.
+    """
+    raw = row.get("acp_env")
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return {}
+    if not isinstance(raw, str):
+        raise SetupError(f"acp_env must be a single-quoted JSON object string, got {raw!r}")
+    try:
+        obj = json.loads(raw)
+    except ValueError as e:
+        raise SetupError(f"acp_env is not valid JSON: {e}") from e
+    if not isinstance(obj, dict):
+        raise SetupError("acp_env must be a JSON object")
+    return {str(k): v if isinstance(v, str) else json.dumps(v) for k, v in obj.items()}
+
+
 def meta_has_placeholder(raw, placeholder: str) -> bool:
     """Whether the row's ``acp_session_meta`` passes ``placeholder`` to the agent natively."""
     return isinstance(raw, str) and f'"{placeholder}"' in raw
@@ -386,18 +408,26 @@ def run_acp(args, row: dict, *, name: str, workdir: str, prompt_path: Path, prom
     auth = resolve_env_keys(row)
     env = dict(os.environ)
     env.update(auth["env"])
+    try:
+        for key, value in agent_env_defaults(row).items():
+            env.setdefault(key, value)                    # the user's own value wins
+    except SetupError as e:
+        _emit({**base, "cli_present": True, "returncode": 2, "error": str(e)})
+        return 2
     model_env = str(row.get("acp_model_env") or "").strip()
     if args.model and model_env:
         env[model_env] = args.model                       # D8, before spawn
 
     transcript = args.transcript
+    policy, policy_info = _policy(args, workdir)
     session = AcpSession(argv, cwd=workdir, env=env, transcript=transcript, redact=redact,
                          client_fs=_truthy(row.get("acp_client_fs")),
                          client_terminal=_truthy(row.get("acp_client_terminal")),
-                         stderr_sink=sys.stderr)
+                         policy=policy, stderr_sink=sys.stderr)
     acp_info: dict = {"agent": None, "stop_reason": None, "cancelled_by": None,
                       "tool_calls": 0, "permission_requests": [], "model": None,
-                      "model_source": None, "mode": None}
+                      "model_source": None, "mode": None, "policy": policy_info,
+                      "client_fs": session.client_fs, "client_terminal": session.client_terminal}
     result: dict = {**base, "cli_present": True, "auth_present": auth["present"]}
     turn: TurnResult | None = None
     exited = False
@@ -507,6 +537,25 @@ def run_acp(args, row: dict, *, name: str, workdir: str, prompt_path: Path, prom
         result["transcript"] = info
     _emit(result)
     return returncode
+
+
+def _policy(args, workdir: str):
+    """D6: the permission policy for this step, and what it was built from.
+
+    The run dir comes from ``--run-dir``, else ``$CAPEVOLVE_RUN_DIR`` (``cap-evolve run`` and
+    host.py export it), else the walk up from the workdir; with none, only the workdir rules
+    apply. Extra allowed roots (host mode: the run dir, project and skills the hosted agent
+    works with) come from ``--allow-root`` and ``$CAPEVOLVE_ACP_ALLOWED_ROOTS``.
+    """
+    from cap_evolve import sealed_paths
+    from cap_evolve.acp_client import default_policy
+    run_dir = getattr(args, "run_dir", None) or sealed_paths.find_run_dir(workdir)
+    project = sealed_paths.project_dir_for(run_dir) if run_dir else None
+    roots = list(getattr(args, "allow_root", None) or [])
+    roots += [r for r in os.environ.get("CAPEVOLVE_ACP_ALLOWED_ROOTS", "").split(os.pathsep) if r]
+    policy = default_policy(workdir, run_dir=run_dir, project=project, extra_roots=roots)
+    return policy, {"run_dir": str(policy.run_dir) if policy.run_dir else None,
+                    "roots": [str(r) for r in policy.roots]}
 
 
 def _set_mode(session: AcpSession, mode: str) -> None:

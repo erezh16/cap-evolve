@@ -561,6 +561,28 @@ up from the workdir; when no run dir is found, only the workdir-containment and 
 apply. The project dir comes from the run dir (`_hooklib.project_dir_for`). Nothing in the repo
 sets `CAPEVOLVE_RUN_DIR` today (`_hooklib.py` says so), so this is new.
 
+*Stage 4 amendment (the rules as built, `cap_evolve.acp_client.AccessGuard`).* The Stage 2
+real run (§5, consequence 6) showed opencode asking to read the benchmark's own `tasks.jsonl`,
+which carries every task's `target`, test split included, from outside its workdir. So the
+policy confines an agent that asks to its **allowed roots**: the workdir plus `--allow-root` /
+`$CAPEVOLVE_ACP_ALLOWED_ROOTS` (host mode adds what the hosted agent works with). That applies
+to **reads as well as writes**. Inside the roots, `sealed_paths.is_protected` (gold files, the
+run's `splits.json`, `rollouts/test/`, sealed-id files, the spec's `protected_paths`) is
+refused for reads and writes alike. Commands are checked first, so a detach is refused as one,
+and a command naming the run's `splits.json` or `rollouts/test` is refused too. Device files
+such as `/dev/null` are always readable (the claude adapter lists them in a command's
+`locations`). This is stricter than the Claude CLI row, which reads freely, but the CLI row
+never asks, so the two rules never meet.
+
+*Rejections must not end the turn.* opencode 1.19.6 treats a rejected permission as the user
+stopping the session: it ends its turn on the spot (`shouldBreak` unless
+`experimental.continue_loop_on_deny`). Measured on toy-calc: with the roots rule in place,
+GLM-5.3 ran one `grep` over the temp root, was refused, and both iterations ended with no
+edit (110 s, test 0.0, against 1124 s and test 1.0 before the rule). So a row may now carry
+`acp_env`, env vars the agent is spawned with unless already set. `acp-opencode` uses it to
+pass `OPENCODE_CONFIG_CONTENT={"experimental":{"continue_loop_on_deny":true}}`, which opencode
+merges over the user's `OPENCODE_CONFIG`. The model then sees the refusal and carries on.
+
 Every decision is recorded in `TurnResult.permission_requests`, surfaced as `stop.permission_denials`
 for denials (host.py already reports those), and logged in the transcript. Because agents in
 unattended modes may never ask (§5), the real guarantees stay in core (sealed split, val-only gate).
@@ -768,7 +790,7 @@ file is safe to keep in `/tmp`, but never commit it. Real-agent tests read `CAPE
 | 1 | Stdlib ACP client + offline ACP mock agent | ☑ |
 | 2 | `transport: acp` in run-optimizer, registry rows, transcripts, cost and stop normalisation | ☑ |
 | 3 | Budgets, timeouts, cancellation, model selection, pricing overrides | ☑ |
-| 4 | Permission policy and client-served fs/terminal | ☐ |
+| 4 | Permission policy and client-served fs/terminal | ☑ |
 | 5 | Agent-mode host, conductor and metering on ACP | ☐ |
 | 6 | CI and benchmark wiring for ACP optimizers | ☐ |
 | 7 | Local comparison evidence (no default change) | ☐ |
@@ -1381,6 +1403,17 @@ fix commits.
   already `sonnet` right after `session/new`, so no `session/set_config_option` for the model
   was needed.
 - Q2 (Stage 4): which real agents actually use client `fs`/`terminal` when advertised?
+  **Answer (2026-12-01): neither probed agent does.** With both capabilities advertised,
+  claude-agent-acp 0.113.0 (mode `default`) and opencode 1.19.6 (`permission: ask` for edit
+  and bash) sent zero `fs/*` and zero `terminal/*` requests. Each used its own file and shell
+  tools and asked `session/request_permission` instead: claude for the write and the shell
+  command, opencode for the external directory and the bash command. So `acp_client_fs` /
+  `acp_client_terminal` stay unset on every shipped row, and long evals inside an ACP agent's
+  shell stay bounded by that agent's own limit (D7 is in place for an agent that delegates).
+  Both permission probes denied everything they should: the write outside the cwd and
+  `tail -f /dev/null`, reported as `stop.permission_denials`, with the workdir intact. opencode
+  ends its turn on a rejected permission without a final message, so a policy rejection ends
+  an opencode iteration early.
 - Q3, resolved 2026-11-30 (user): **no default changes**; ACP rows are an additional option
   (D12). CI gets a smoke test only (Stage 6).
 

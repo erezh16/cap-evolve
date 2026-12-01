@@ -18,7 +18,8 @@ Optional ``"acp": {...}`` script keys drive the protocol paths tests need:
                        ``path`` writes ``text`` there (relative to cwd); a rejected one does not.
                        An entry with ``"edit": <index>`` gates that script edit instead.
   terminal           : list of ``{command, args?, wait?: bool, kill_after?: s}`` run through the
-                       client's ``terminal/*`` when the client advertised it.
+                       client's ``terminal/*`` when the client advertised it (``wait: false``
+                       leaves the command running past the turn).
   fs_write / fs_read : lists of ``{path, content?}`` sent as ``fs/write_text_file`` /
                        ``fs/read_text_file`` when the client advertised fs.
   tool_calls         : extra ``read``-kind tool calls to emit before the edits (budget tests).
@@ -297,6 +298,12 @@ class Agent:
                 if not term:
                     self.update(sid, {"sessionUpdate": "agent_message_chunk", "content": {
                         "type": "text", "text": f"terminal/create failed: {resp.get('error')}\n"}})
+                    done(tid)
+                    continue
+                if t.get("wait") is False:
+                    # Leave it running: the client must kill it when the session closes.
+                    self.update(sid, {"sessionUpdate": "agent_message_chunk", "content": {
+                        "type": "text", "text": f"terminal {term} left running\n"}})
                     done(tid)
                     continue
                 if t.get("kill_after") is not None:
