@@ -67,13 +67,18 @@ class AcpError(Exception):
 
 
 class AcpAgentExited(AcpError):
-    """The agent process died (``returncode``, ``stderr_tail``)."""
+    """The agent process died (``returncode``, ``stderr_tail``).
+
+    Raised from ``prompt()`` it also carries ``partial``: a ``TurnResult`` with what the turn
+    had produced before the crash (cost, tool calls, text).
+    """
 
     def __init__(self, returncode: int | None, stderr_tail: str, during: str = ""):
         where = f" during {during}" if during else ""
         super().__init__(None, f"ACP agent exited{where} (returncode {returncode})")
         self.returncode = returncode
         self.stderr_tail = stderr_tail
+        self.partial: "TurnResult | None" = None
 
 
 class AcpTimeout(AcpError):
@@ -345,9 +350,14 @@ class AcpSession:
                 if cancelled_by is not None and self._killed_by_us:
                     cancel_ignored = True
                     break
-                self._end_turn()
-                raise AcpAgentExited(self.proc.returncode if self.proc else None,
+                exc = AcpAgentExited(self.proc.returncode if self.proc else None,
                                      self.stderr_tail(), during="session/prompt")
+                # What the turn had produced before the crash (cost, tool calls, text), so
+                # the caller can still book real spend.
+                exc.partial = self._snapshot(t0, cancelled_by, error={
+                    "code": None, "message": "agent exited mid-turn"})
+                self._end_turn()
+                raise exc
             now = time.time()
             if cancelled_by is None:
                 with self._state_lock:
@@ -395,6 +405,14 @@ class AcpSession:
                           usage=usage, cost_usd=cost, tool_calls=tool_calls,
                           permission_requests=perms, seconds=seconds,
                           cancel_ignored=cancel_ignored, text=text_out, update_kinds=kinds)
+
+    def _snapshot(self, t0: float, cancelled_by, *, error=None) -> TurnResult:
+        with self._state_lock:
+            return TurnResult(stop_reason=None, cancelled_by=cancelled_by, error=error, usage={},
+                              cost_usd=self._cost, tool_calls=len(self._tool_ids),
+                              permission_requests=list(self._perms),
+                              seconds=time.time() - t0, text="".join(self._text),
+                              update_kinds=dict(self._kinds))
 
     def cancel(self) -> None:
         """Send ``session/cancel`` (a notification) for the current session."""

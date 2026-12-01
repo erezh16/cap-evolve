@@ -356,6 +356,15 @@ shell, report". Results:
 4. **Model ids differ per agent** (aliases vs `provider/model`), so model selection needs a
    matching rule and a hard error when nothing matches.
 5. **Unknown agent→client requests must be answered** (error `-32601`) or the agent may block.
+6. **Stage 2 finding: opencode in `build` mode DOES ask, for any access outside its cwd.** In
+   the first real `acp-opencode` + GLM-5.3 run, opencode sent `session/request_permission`
+   (kind `other`, options `allow_once`/`allow_always`/`reject_once`) four times, each for a
+   read or shell command touching paths outside the candidate workdir. GLM was reading the
+   project adapter, the run's `splits.json`/`baseline.json`, and the repo's own
+   `benchmarks/toy/examples/calc/tasks.jsonl`. Stage 2's default policy allowed them. So the
+   permission policy is not only a guard for exotic modes: it is the one place cap-evolve
+   can stop an open agent from reading run and benchmark files outside its workdir. Stage 4
+   acts on this.
 
 ---
 
@@ -619,7 +628,10 @@ times. Tokens come only from prompt-response `usage` (available after a turn end
   which needs the network at run time and defeats the `shutil.which` check. Other keys:
   `acp_mode: bypassPermissions`, `acp_model_env: ANTHROPIC_MODEL`, `skills_dir: .claude/skills`,
   `instructions_file: CLAUDE.md`, `background_tasks: "true"`,
-  `acp_session_meta: '{"claudeCode":{"options":{"maxTurns":"{budget}"}}}'`. **`parallel` stays
+  `acp_session_meta: '{"claudeCode":{"options":{"maxTurns":"{budget}","disallowedTools":["Monitor"]}}}'`
+  (Stage 2 added `disallowedTools: ["Monitor"]`, mirroring the `claude-code` row's
+  `--disallowedTools Monitor` (#431); the adapter spreads `_meta.claudeCode.options` into the
+  Claude Agent SDK options, so both keys are honoured). **`parallel` stays
   unset** until Stage 5 verifies subagents over ACP; the registry says to set it only for a
   verified agent.
 - `acp-opencode`: `opencode acp`, `acp_mode: build`, `skills_dir: .opencode/skills`,
@@ -739,7 +751,7 @@ file is safe to keep in `/tmp`, but never commit it. Real-agent tests read `CAPE
 |---|---|---|
 | 0 | Pre-flight: environment, baseline, fix the flaky spreadsheetbench stamp | ☑ |
 | 1 | Stdlib ACP client + offline ACP mock agent | ☑ |
-| 2 | `transport: acp` in run-optimizer, registry rows, transcripts, cost and stop normalisation | ☐ |
+| 2 | `transport: acp` in run-optimizer, registry rows, transcripts, cost and stop normalisation | ☑ |
 | 3 | Budgets, timeouts, cancellation, model selection, pricing overrides | ☐ |
 | 4 | Permission policy and client-served fs/terminal | ☐ |
 | 5 | Agent-mode host, conductor and metering on ACP | ☐ |
@@ -1344,8 +1356,15 @@ fix commits.
 
 **Open questions** (decide when the stage that needs them is reached, and record the answer here):
 - Q1 (answered in Stage 2, used in Stage 6): does `claude-agent-acp` need the `claude` CLI
-  binary at runtime, or is the Claude Agent SDK self-contained? It determines CI install steps.
-  Default until answered: assume it is required.
+  binary at runtime, or is the Claude Agent SDK self-contained? **Answer (2026-12-01): it is
+  self-contained.** The `acp-claude` real e2e (toy-calc hill-climb, 2 iterations) passed with
+  `/usr/local/bin` removed from PATH (only a `node` symlink kept; `which claude` empty): the
+  adapter resolves its CLI from the SDK's platform package
+  (`@anthropic-ai/claude-agent-sdk-linux-x64`, `claude-cli.js`), or `CLAUDE_CODE_EXECUTABLE`.
+  CI therefore installs only the adapter for `acp-claude`. Also verified: `acp_model_env`
+  (`ANTHROPIC_MODEL=aws/claude-sonnet-5-5`) is honoured. The adapter's `currentValue` was
+  already `sonnet` right after `session/new`, so no `session/set_config_option` for the model
+  was needed.
 - Q2 (Stage 4): which real agents actually use client `fs`/`terminal` when advertised?
 - Q3, resolved 2026-11-30 (user): **no default changes**; ACP rows are an additional option
   (D12). CI gets a smoke test only (Stage 6).

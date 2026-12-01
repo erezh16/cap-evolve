@@ -1678,7 +1678,10 @@ def _doctor_checks(project: Path) -> list[dict]:
         add("optimizer", "warn", f"{opt or '(unset)'} is not in optimizers/registry.yaml",
             "cap-evolve algorithms   # then pick a registered optimizer_skill")
     else:
-        tmpl = str(row.get("command_template") or "")
+        # An ACP row (transport: acp) launches `acp_command`, not a command_template: check
+        # that binary, or a missing agent would be reported as "ok (in-process)".
+        is_acp = str(row.get("transport") or "").strip().lower() == "acp"
+        tmpl = os.path.expandvars(str(row.get("acp_command" if is_acp else "command_template") or ""))
         argv0 = next((t for t in tmpl.split() if not t.startswith("{")), "")
         binary = Path(argv0).name
         if binary and binary not in ("python3", "python") and not _shutil.which(binary):
