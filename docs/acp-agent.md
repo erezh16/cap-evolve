@@ -803,8 +803,8 @@ file is safe to keep in `/tmp`, but never commit it. Real-agent tests read `CAPE
 | 3 | Budgets, timeouts, cancellation, model selection, pricing overrides | ☑ |
 | 4 | Permission policy and client-served fs/terminal | ☑ |
 | 5 | Agent-mode host, conductor and metering on ACP | ☑ |
-| 6 | CI and benchmark wiring for ACP optimizers | ☐ |
-| 7 | Local comparison evidence (no default change) | ☐ |
+| 6 | CI and benchmark wiring for ACP optimizers | ☑ code + fork CI green; benchmark smoke not dispatched (user decision: no upstream push; the fork has no runner or secrets) |
+| 7 | Local comparison evidence (no default change) | ☑ |
 | 8 | Interactive pipeline portability (installer, router, docs) | ☐ |
 | 9 | Documentation, changelog, PR and review cycles | ☐ |
 
@@ -1328,9 +1328,42 @@ this stage, and **no CI runs** beyond Stage 6's smoke.
 
 #### Stage 7 results
 
+Run 2026-12-02 locally, through `/tmp/stage7/one.py` (the §7.2 recipe). Setup for every run:
+toy-calc hill-climb, `max_iterations: 2`, `num_trials: 1`, `optimizer_max_turns: 20`,
+`split_seed: 0`, the same splits. Values are run 1 / run 2. "Tool calls / iter" is the last
+step's count.
+
 | Benchmark / tier | Optimizer row | Model | Runs | best_val | test_reward | test_delta | Optimizer $ | Seconds | Tool calls / iter | Stop reasons |
 |---|---|---|---|---|---|---|---|---|---|---|
-| *(fill in)* | | | | | | | | | | |
+| toy-calc local | `claude-code` (CLI) | aws/claude-sonnet-5-5 | 2 | 0.0 / 0.0 | 0.0 / 0.0 | 0 / 0 | 0.839 / 0.969 † | 37.1 / 60.1 | 3 / 4 | success / success |
+| toy-calc local | `acp-claude` | aws/claude-sonnet-5-5 (alias `sonnet`) | 2 | 0.0 / 0.0 | 0.0 / 0.0 | 0 / 0 | 0.276 / 0.267 | 36.2 / 34.2 | 3 / 3 | success / success |
+| toy-calc local | `acp-opencode` | GLM-5.3 (RITS, priced 0) | 2 | 1.0 / 0.0 | 1.0 / 0.0 | +1.0 / 0 | 0.0 / 0.0 | 766.0 / 968.3 | 41 / 33 | error_max_turns (cap 40) / success |
+| toy-calc local, Stage 2 | `acp-opencode` (uncapped, policy allowed outside reads) | GLM-5.3 | 1 | 1.0 | 1.0 | +1.0 | none | 1123.8 | 46 | success |
+| toy-calc local, Stage 4 | `acp-opencode` (uncapped, final policy) | GLM-5.3 | 1 | 0.0 | 0.0 | 0 | none | 1102.1 | 46 | success |
+| toy-calc agent-optimize, Stage 5 | `--agent-driver acp-opencode` | GLM-5.3 (priced 0) | 1 | 1.0 | 1.0 | +1.0 | 0.0 | 959.6 | 92 (whole loop) | success, sealed by the agent |
+| toy-calc agent-optimize, Stage 5 | `--agent-driver acp-claude` | aws/claude-sonnet-5-5 | 1 | 1.0 (gated, not booked) | 0.0 | 0 | 0.322 | 52.4 | 10 (whole loop) | success, sealed by the agent |
+| CI smoke | — | — | 0 | — | — | — | — | — | — | not dispatched: the fork has no runner or gateway secrets, and the user chose fork-only CI (fork PR erezh16/cap-evolve#2, 13/13 checks green, including both zero-API e2e legs) |
+
+† The CLI prices the gateway id `aws/claude-sonnet-5-5` with `costBasis: "unknown"`. Its
+per-step figure (e.g. $0.328 for 2,954 in, 19,374 cache write, 185,649 cache read and 2,205 out)
+is about 3× what those tokens cost at Sonnet 5.5's $2/$10 per MTok. claude-agent-acp's
+`usage_update` figure matches $2/$10 to the cent ($0.108 against $0.107 computed). Token
+volumes are comparable: 417–484k total (CLI) against 353–360k (ACP). So the cost gap is a
+pricing-basis artefact of the CLI, not extra work.
+
+**Parity reading.**
+- `acp-claude` against `claude-code` (same model, same cap) shows no gap. All four runs are the
+  same null result, with the same work per step (3–4 tool calls) and the same wall time
+  (34–60 s). Every stop reason was classified.
+- `acp-opencode` with GLM-5.3 uses about 10× the tool calls per step (33–46). With
+  `acp_turn_factor: 2` (cap 40 at `optimizer_max_turns: 20`) it was cut once in four steps, in a
+  run that had already found the fix in step 1. That is not evidence of systematic starvation,
+  and two runs cannot separate a factor of 2 from 3, so **`acp_turn_factor` stays at its default
+  of 2** and this stage makes no code change. Raise it per row if a longer real run shows
+  `error_max_turns` on most iterations.
+- One opencode step (oc-1, step 1) returned no `usage` block. With the zero price its cost is
+  0.0 and its tokens are unknown, so the run's `optimizer_tokens` is 0 for that step: reported,
+  not invented (D4).
 
 3. If step 2 changed `acp_turn_factor` in the registry, that is the only code change in this
    stage. Run the gate.
