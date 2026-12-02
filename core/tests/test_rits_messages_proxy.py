@@ -55,14 +55,21 @@ def test_missing_endpoint_fails_loudly(tmp_path):
 
 
 def test_run_suite_starts_the_proxy_only_for_an_ibm_rits_optimizer():
+    """The proxy decision moved into optimizer_row.sh's wire_optimizer (docs/acp-agent.md
+    Stage 6): it is made from the OPTIMIZER's resolved provider, for claude-family rows only
+    (claude-code, acp-claude). acp-opencode reaches RITS natively and needs no proxy."""
     src = RUN_SUITE.read_text(encoding="utf-8")
-    hook = src[src.index('export ANTHROPIC_AUTH_TOKEN="$OPTIMIZER_API_KEY"'):]
+    hook = src[src.index('wire_optimizer "$OPTIMIZER_SKILL" "$RESOLVED_PROVIDER"'):]
     hook = hook[:hook.index("\nfi\n") + 4]
-    # Right after the optimizer was resolved, so RESOLVED_PROVIDER is the optimizer's.
-    assert 'if [ "$RESOLVED_PROVIDER" = "ibm-rits" ]; then' in hook
+    assert 'if [ "$OPTIMIZER_NEEDS_RITS_PROXY" = "1" ]; then' in hook
     assert 'start_rits_messages_proxy "$OPTIMIZER_MODEL_WIRE" "$OPTIMIZER_API_KEY" || exit 1' in hook
+    # Right after the optimizer was resolved, so RESOLVED_PROVIDER is the optimizer's.
     before = src[:src.index(hook)]
     assert before.rindex('resolve_provider "$OPTIMIZER_MODEL"') > before.rindex('resolve_provider "$AGENT_MODEL"')
+    row = (RUN_SUITE.parent / "optimizer_row.sh").read_text(encoding="utf-8")
+    assert '[ "$provider" = "ibm-rits" ] && OPTIMIZER_NEEDS_RITS_PROXY=1' in row
+    claude_arm = row[row.index("    claude)"):row.index("    opencode)")]
+    assert "OPTIMIZER_NEEDS_RITS_PROXY=1" in claude_arm
 
 
 def test_every_claude_model_alias_points_at_the_proxied_model():

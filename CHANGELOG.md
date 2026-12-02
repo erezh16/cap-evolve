@@ -9,6 +9,29 @@ All notable changes to cap-evolve are documented here. The format follows
 
 ## [Unreleased]
 ### Added
+- **ACP agents as the optimizer** (`docs/acp-agent.md`). Registry rows with `transport: acp` are
+  driven over the Agent Client Protocol by a new stdlib client (`cap_evolve.acp_client`). Rows:
+  `acp-mock` (offline), `acp-generic` (`CAPEVOLVE_ACP_AGENT_CMD`), `acp-claude`
+  (claude-agent-acp 0.113.0), `acp-opencode` (OpenCode 1.19.6, any OpenAI-compatible model), and
+  the unverified `acp-codex` / `acp-gemini`. Any ACP row gets:
+  - cost from `usage_update`, or tokens priced via the new `optimizer_price_in/out` spec keys
+    (0 allowed), else reported as unknown;
+  - stop reasons normalised to the keys host.py already reads;
+  - per-iteration turn, $ and time caps enforced with `session/cancel` (natively where the agent
+    takes them);
+  - strict `--model` matching;
+  - a JSONL transcript;
+  - a client-side permission policy. It confines an agent that asks to its workdir, reads
+    included, and refuses sealed paths and detaching commands. The rules are shared with the
+    Claude Code hook through the new `cap_evolve.sealed_paths`;
+  - client-served `fs/*` and `terminal/*` when a row opts in.
+
+  `cap-evolve run --agent-driver <acp row>` hosts agent-optimize unattended, and AO-2 conductor
+  proposer jobs run on ACP rows. `cap-evolve doctor` handshakes with an ACP agent.
+  `install.sh` adds `goose`, `cline` and `kimi-code` hosts, and `--with-router` writes the
+  router into `AGENTS.md`/`GEMINI.md`. The Benchmarks / Integration tests workflows gain an
+  `optimizer` input (default `claude-code`, unchanged), and `glm-5-3` joins the model catalog.
+  Defaults are unchanged everywhere.
 - `agent-harness` capability (`skills/capabilities/agent-harness`): optimizes the harness around the model
   (loop and stopping rules, context compaction, cross-run memory, tool-error retries, sampling, sub-agents) through
   `harness.json`, `memory/lessons.jsonl` and `hooks/*.py`. Memory is written by the optimizer from train/val traces
@@ -56,6 +79,11 @@ All notable changes to cap-evolve are documented here. The format follows
 - Kept from #880: the diversity gate compares ADDED lines, a P2 job gets one in-thread retry, tau2 native-sim result files are named by
   process, thread and a random suffix.
 ### Fixed
+- AO-2 conductor: the last proposer job's optimizer cost was never booked (spend was harvested only
+  when the next proposer prompt was built); it is now metered when each job's transcript is
+  registered and before finalize.
+- SpreadsheetBench adapter: `_artifact_stamp` includes a content digest, so a same-size rewrite
+  within one mtime tick is no longer mistaken for a verification read.
 - The helper gate now refuses, for free, what the target's sandbox would refuse on every rollout. A SpreadsheetBench
   target receives `skills/` as a staged text tree defined in its kernel, and the gate did not check it that way:
   - The smoke test imported each skill script (`skills/<skill>/scripts/*.py`) from its file. It now runs the

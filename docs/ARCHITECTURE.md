@@ -91,7 +91,7 @@ heatmap, per-iteration git diffs, the lineage tree, and gate decisions.
 
 ## Skill library
 
-23 skills · 5 algorithms (3 run-executable + 2 agent-mode) · 14 optimizer backends, all over
+23 skills · 5 algorithms (3 run-executable + 2 agent-mode) · 20 optimizer backends, all over
 the core. `cap-evolve algorithms` offers 4 of the 5: `evograph` is deprecated. It is kept so
 an existing spec that names it still resolves and old evograph run dirs stay readable.
 Extending is one folder or one registry row — see [`EXTENDING.md`](EXTENDING.md).
@@ -115,7 +115,7 @@ above is checkable rather than remembered.
 | phases | `intake` · `implement-and-check` · `baseline` · `evaluate` · `diagnose` · `gate` · `finalize` · `report` |
 | capabilities | `system-prompt` · `skill-package` · `tools` · `mcp-tool` · `agent-harness` |
 | algorithms | `hill-climb` (`--focus all\|cyclic\|hardest-first`) · `gepa` · `skillopt` · `agent-optimize` (agent mode only) · ~~`evograph`~~ (deprecated — use `agent-optimize`) |
-| optimizers | `run-optimizer` + `optimizers/registry.yaml` (14 backends incl. `mock`) |
+| optimizers | `run-optimizer` + `optimizers/registry.yaml` (20 backends incl. `mock` and `acp-mock`) |
 
 **Claude Code plugin:** `claude --plugin-dir ./plugins/cap-evolve` exposes every skill as
 `/cap-evolve:<skill>` and arms honesty **hooks** (PreToolUse denies edits to the sealed

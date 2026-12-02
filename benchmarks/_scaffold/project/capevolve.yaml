@@ -17,6 +17,9 @@ optimizer_max_turns: 0                   # 0 = off; per-iteration WORK cap passe
 optimizer_usd_per_iter: 0.0              # 0 = off; per-iteration DOLLAR cap passed to the agent CLI
 #   (claude-code → --max-budget-usd N, enforced by the CLI itself). Optimizers without a
 #   native $ cap (e.g. ibm-bob) ignore it — bound those via optimizer_max_turns / max_optimizer_usd.
+#   ACP rows (transport: acp) enforce both caps themselves via session/cancel.
+# optimizer_price_in: 0.0                # OPTIONAL USD per MTok, to price an optimizer that reports
+# optimizer_price_out: 0.0               #   tokens but no cost (e.g. acp-opencode); 0 is a real price
 # Optional per-decision-role model override (cap_evolve.model_routing.resolve_model).
 # Absent/omitted = every role falls back to optimizer_model above, unchanged. Only set
 # the roles you want to route differently (e.g. a cheap model for mechanical steps):

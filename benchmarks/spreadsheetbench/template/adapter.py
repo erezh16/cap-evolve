@@ -104,6 +104,7 @@ NOTE ON SCORING:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -1169,12 +1170,18 @@ def _artifact_stamp(path: Path):
     after its first write: cases 2 and 3 are scored by REPLAYING the agent's code, so replaying
     a verification snippet (which writes nothing) would produce no output for them and score 0
     on two of three test cases — turning a fix into a large regression.
+
+    The stamp includes a content digest, not just ``(mtime_ns, size)``: on a filesystem with
+    coarse timestamps two writes within one tick get the same ``mtime_ns``, so a same-size
+    rewrite (e.g. a corrected value of the same width) would otherwise be invisible. The graded
+    output is a single workbook, so hashing it is cheap.
     """
     try:
         st = path.stat()
+        digest = hashlib.sha1(path.read_bytes()).hexdigest()
     except OSError:
         return None
-    return (st.st_mtime_ns, st.st_size)
+    return (st.st_mtime_ns, st.st_size, digest)
 
 
 def _read_task_template(ctx) -> str:

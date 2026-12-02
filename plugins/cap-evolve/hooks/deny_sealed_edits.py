@@ -44,6 +44,24 @@ def decide(payload: dict) -> int:
     fp = tin.get("file_path") or tin.get("path") or tin.get("notebook_path")
     if not fp:
         return 0
+    # One implementation of the rules: core's sealed_paths, which the ACP permission policy
+    # uses too. The local copy below is the fallback for a plugin installed without core.
+    if H.core_importable():
+        return _decide_with_core(payload, str(fp))
+    return _decide_local(payload, str(fp))
+
+
+def _decide_with_core(payload: dict, fp: str) -> int:
+    from cap_evolve import sealed_paths
+    cwd = H.hook_cwd(payload)
+    run_dir = H.find_run_dir(cwd)
+    # Same scope as the local rules: gold anywhere; the run rules only inside a run; no
+    # protected_paths patterns (the integrity seal covers those for Claude Code sessions).
+    reason = sealed_paths.is_protected(fp, run_dir=run_dir, workdir=cwd, protected_patterns=())
+    return H.emit_block(reason) if reason else 0
+
+
+def _decide_local(payload: dict, fp: str) -> int:
     target = Path(str(fp))
     tstr = str(target)
 

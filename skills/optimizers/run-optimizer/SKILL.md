@@ -1,6 +1,6 @@
 ---
 name: run-optimizer
-description: Drives any shell-invokable coding agent (Claude Code, Codex, Gemini CLI, opencode, Cursor, Factory Droid, GitHub Copilot CLI, Kimi, Pi, Antigravity, OpenClaw, IBM Bob, or a fully custom command) as the edit proposer in a cap-evolve run, resolving the named optimizer from optimizers/registry.yaml. Use this as the optimizer for every run; pick the concrete agent with --name (or optimizer_skill in the spec). Use --name mock for a deterministic, zero-API proposer in tests and CI.
+description: Drives any shell-invokable or ACP-speaking coding agent (Claude Code, Codex, Gemini CLI, opencode, Cursor, Factory Droid, GitHub Copilot CLI, Kimi, Pi, Antigravity, OpenClaw, IBM Bob, any Agent Client Protocol agent, or a fully custom command) as the edit proposer in a cap-evolve run, resolving the named optimizer from optimizers/registry.yaml. Use this as the optimizer for every run; pick the concrete agent with --name (or optimizer_skill in the spec). Use --name mock for a deterministic, zero-API proposer in tests and CI.
 component: optimizer
 argument-hint: "--name NAME --workdir DIR --prompt FILE [--model ID]"
 allowed-tools: Read, Write, Bash
@@ -47,8 +47,9 @@ new skill directory.
 
 `mock`, `generic`, `claude-code`, `codex`, `gemini-cli`, `opencode`, `cursor`,
 `droid` (Factory Droid), `copilot` (GitHub Copilot CLI), `kimi`, `pi`,
-`antigravity`, `openclaw`, `ibm-bob`. Per-CLI install / auth / flag details are in
-`references/<name>.md`.
+`antigravity`, `openclaw`, `ibm-bob`, and the ACP rows `acp-mock`, `acp-generic`,
+`acp-claude`, `acp-opencode`, `acp-codex`, `acp-gemini`. Per-CLI install / auth / flag
+details are in `references/<name>.md`.
 
 - **`mock`** is fully offline (runs a shipped JSON-driven editor, never a network
   CLI), so the end-to-end proof slice costs nothing and never flakes.
@@ -58,6 +59,17 @@ new skill directory.
   because its auth is Google-Sign-In-only and its headless approve flag is unconfirmed.)
 - **`cursor`**, **`droid`**, **`copilot`**, **`kimi`**, **`pi`** are verified
   headless commands; matches the agent set supported by obra/superpowers.
+
+## ACP agents (`transport: acp`)
+
+Rows with `transport: acp` launch an agent that speaks the Agent Client Protocol over stdio
+(`acp_command`) and drive it as an ACP client instead of scraping a CLI's stdout: the whole
+prompt goes over the protocol, and cost (`usage_update.cost`), the stop reason, tool calls and
+permission requests come from it. The stdout payload is the same object, plus an `acp` block.
+Rows: `acp-mock` (offline, the zero-API ACP test vehicle), `acp-claude`, `acp-opencode` (an
+open-source agent on any OpenAI-compatible model), `acp-generic`
+(`CAPEVOLVE_ACP_AGENT_CMD`), and the unverified `acp-codex` / `acp-gemini`. Protocol notes,
+the stop and cost tables, model matching and real-agent caveats: [references/acp.md](references/acp.md).
 
 ## Standalone use
 

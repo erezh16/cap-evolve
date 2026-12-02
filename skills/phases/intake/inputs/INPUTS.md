@@ -96,7 +96,11 @@ path, how to obtain it, and the alternatives. Never invent a NEEDED input.
   claude-code `--max-turns N`), and `optimizer_usd_per_iter` (per-iteration DOLLAR cap
   passed to the agent CLI and enforced by it where supported, e.g. claude-code
   `--max-budget-usd N`; optimizers without a native $ cap, e.g. ibm-bob, ignore it and
-  rely on `optimizer_max_turns` / `max_optimizer_usd`). Write all of these into
+  rely on `optimizer_max_turns` / `max_optimizer_usd`; ACP rows enforce both caps
+  themselves via `session/cancel`). Optional `optimizer_price_in` / `optimizer_price_out`
+  (USD per million tokens, 0 allowed) price an optimizer that reports tokens but no cost
+  (e.g. `acp-opencode` on RITS); without a price its spend is unknown and `max_optimizer_usd`
+  cannot bound it. Write all of these into
   `capevolve.yaml` — the template has slots for each. Suggest the user run
   `cap-evolve estimate --spec capevolve.yaml` to preview call counts and a $ range
   before the first run.

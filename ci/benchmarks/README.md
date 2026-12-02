@@ -385,6 +385,26 @@ to the `order` line in `model_catalog.txt` at the place it should be tried. `ci_
 this same prefix. If it should be polled automatically, add a `fetch_one` call in
 `sync-model-lists.yml`.
 
+### Choosing the optimizer row
+
+The `optimizer` dispatch input (both `Benchmarks` and `Integration tests`) picks the
+`skills/optimizers/registry.yaml` row that proposes edits. The default is `claude-code`, so every
+existing dispatch, scheduled run and `pull_request` run behaves exactly as before.
+
+| `optimizer` | Reaches `optimizer_model` via | Installed by `ci_setup.sh` | Cost |
+|---|---|---|---|
+| `claude-code` (default) | the `claude` CLI on `ANTHROPIC_BASE_URL`; on RITS, the per-job Messages proxy | `@anthropic-ai/claude-code` | the CLI's `total_cost_usd` |
+| `acp-claude` | claude-agent-acp over ACP; same `ANTHROPIC_*` wiring and proxy | `@agentclientprotocol/claude-agent-acp@0.113.0` (no `claude` CLI needed) | the adapter's `usage_update` |
+| `acp-opencode` | OpenCode over ACP with a generated `OPENCODE_CONFIG` (`@ai-sdk/openai-compatible`, key in `CAPEVOLVE_OPENCODE_KEY`), **no Messages proxy, no Claude component** | `opencode-ai@1.19.6` | tokens priced: `0` on RITS, else `cap_evolve.pricing` or **unknown** |
+| `mock` | nothing (offline) | nothing | none |
+
+With `acp-opencode` and an open model on RITS (`optimizer_model: glm-5-3`), no Anthropic component
+runs anywhere in the job. On RITS the ACP rows are priced at `0` (`optimizer_price_in/out: 0`), so
+their cost is booked as `0.0`. On an ETE gateway `acp-opencode`'s cost is unknown for a model
+`cap_evolve.pricing` does not list, and `max_optimizer_usd` is then inert for that run. The run
+record and `runmeta.json` carry `optimizer_skill`; the job summary names the row. The wiring is in
+[`lib/optimizer_row.sh`](lib/optimizer_row.sh) (tested by `lib/test_optimizer_row.sh`).
+
 > **Note:** GitHub only exposes `workflow_dispatch` (and evaluates `pull_request`
 > workflows) from the **default branch**, so `benchmarks.yml` becomes triggerable
 > once it lands on `main`. Until then, run the suite directly on the runner host with

@@ -5,7 +5,8 @@
 # PURPOSE:
 # Runs parallel jobs on every push to main and every pull request:
 #   1. test-python     — installs cap-evolve-core[dev] and capevolve-dashboard[dev], then
-#                        runs pytest on core/tests/ and dashboard/backend/tests/
+#                        runs pytest on core/tests/ and dashboard/backend/tests/, and the
+#                        zero-API all-algorithms e2e with the mock and acp-mock optimizers
 #   2. build-dashboard — installs dashboard/frontend dependencies, runs npm build + vitest
 #   3. toy-example     — runs the zero-API toy_calc example and asserts test_reward 1.0
 #   4. docs-links      — checks relative links/images in Markdown resolve (offline), and
@@ -44,6 +45,15 @@ jobs:
 
       - name: Run pytest
         run: python -m pytest core/tests -q
+
+      # Zero-API end to end: every algorithm on toy_calc (3 full deterministic loops + 2
+      # agent-mode handoffs), once with the CLI mock optimizer and once through the ACP
+      # transport with the offline ACP mock agent. Seconds each, no network.
+      - name: E2E all algorithms (mock optimizer)
+        run: PYTHON=python bash ci/e2e_all_algorithms.sh
+
+      - name: E2E all algorithms (acp-mock optimizer, ACP transport)
+        run: PYTHON=python CAPEVOLVE_E2E_OPTIMIZER=acp-mock bash ci/e2e_all_algorithms.sh
 
       - name: Install dashboard backend with dev extras
         run: pip install -e "./dashboard/backend[dev]"

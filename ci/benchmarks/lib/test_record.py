@@ -153,3 +153,18 @@ def test_build_has_ui_defaults_false(tmp_path):
     meta = {"run_id": 11, "bench": "tau2", "conclusion": "success", "date": "d"}
     rec = record.build_record(m, meta)
     assert rec["has_ui"] is False
+
+
+def test_build_passes_the_optimizer_row_through(tmp_path):
+    """Which optimizer ROW served the run (benchmarks.yml runmeta `optimizer_skill`,
+    docs/acp-agent.md Stage 6) reaches the record next to optimizer_provider, untouched."""
+    m = tmp_path / "metrics.jsonl"; _write_jsonl(m, [TASK_OK])
+    meta = {"run_id": 11, "bench": "tau2", "conclusion": "success", "date": "d",
+            "optimizer_skill": "acp-opencode", "optimizer_provider": "ibm-rits",
+            "optimizer_model": "ibm-rits/zai-org/glm-5-3"}
+    rec = record.build_record(m, meta)
+    assert rec["optimizer_skill"] == "acp-opencode"
+    assert rec["optimizer_provider"] == "ibm-rits"
+    # an old runmeta without the field is not given a fabricated one
+    rec2 = record.build_record(m, {"run_id": 12, "bench": "tau2", "conclusion": "success", "date": "d"})
+    assert "optimizer_skill" not in rec2

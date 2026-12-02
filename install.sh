@@ -8,6 +8,10 @@
 #   ./install.sh --dest DIR       # explicit destination
 #   ./install.sh --host claude    # pick a known host's conventional dir
 #   ./install.sh --link           # symlink instead of copy (dev mode)
+#   ./install.sh --host opencode --with-router [--project DIR]
+#                                 # also write the cap-evolve router block into DIR's
+#                                 # always-on instructions file (AGENTS.md; GEMINI.md for
+#                                 # gemini; CLAUDE.md for claude), idempotently, between markers
 #
 # Detection precedence: $CAPEVOLVE_SKILLS_DIR > ./.claude/skills > ~/.claude/skills
 #                       > ~/.config/<host>/skills > ~/.capevolve/skills
@@ -18,13 +22,17 @@ SRC="$REPO_DIR/skills"
 DEST=""
 HOST=""
 LINK=0
+ROUTER=0
+PROJECT_DIR="$PWD"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --dest) DEST="$2"; shift 2;;
     --host) HOST="$2"; shift 2;;
     --link) LINK=1; shift;;
-    -h|--help) sed -n '2,12p' "$0"; exit 0;;
+    --with-router) ROUTER=1; shift;;
+    --project) PROJECT_DIR="$2"; shift 2;;
+    -h|--help) sed -n '2,16p' "$0"; exit 0;;
     *) echo "unknown arg: $1" >&2; exit 2;;
   esac
 done
@@ -47,7 +55,14 @@ detect_dest() {
       cursor)                      echo "$PWD/.cursor/skills"; return;;
       droid|factory|factory-droid) echo "$HOME/.factory/skills"; return;;
       copilot|github-copilot)      echo "$HOME/.copilot/skills"; return;;
-      kimi|kimi-code)              echo "$HOME/.kimi/skills"; return;;
+      # Verified 2026-12-01 against each tool's docs: goose and the newer Kimi Code CLI both
+      # read the cross-agent ~/.agents/skills; cline reads ~/.cline/skills; the original
+      # kimi-cli reads ~/.kimi/skills and the newer Kimi Code CLI ~/.kimi-code/skills.
+      kimi)                        echo "$HOME/.kimi/skills"; return;;
+      kimi-code)                   echo "$HOME/.kimi-code/skills"; return;;
+      goose)                       echo "$HOME/.agents/skills"; return;;
+      cline)                       echo "$HOME/.cline/skills"; return;;
+      qwen|qwen-code)              echo "$HOME/.qwen/skills"; return;;   # UNVERIFIED: dotdir convention
       pi)                          echo "$HOME/.pi/skills"; return;;
       antigravity|agy)             echo "$HOME/.antigravity/skills"; return;;
       bob|ibm-bob)                 echo "$HOME/.bob/skills"; return;;
@@ -139,6 +154,52 @@ if ((${#missing[@]})); then
     echo "  cd $REPO_DIR && ./install.sh --link --dest $DEST"
   } >&2
   exit 1
+fi
+
+# --with-router: the host-neutral counterpart of the Claude Code plugin's SessionStart router
+# (plugins/cap-evolve/hooks/inject_router.py). Agents without hooks read their always-on
+# instructions file every session, so the router lives there, between markers, replaced in place
+# on a re-run and never touching the rest of the file.
+if [[ "$ROUTER" -eq 1 ]]; then
+  case "$HOST" in
+    gemini|gemini-cli)   RFILE="$PROJECT_DIR/GEMINI.md" ;;
+    claude|claude-code)  RFILE="$PROJECT_DIR/CLAUDE.md" ;;
+    *)                   RFILE="$PROJECT_DIR/AGENTS.md" ;;
+  esac
+  mkdir -p "$PROJECT_DIR"
+  python3 - "$RFILE" "$DEST" <<'PYEOF'
+import sys
+from pathlib import Path
+path, skills = Path(sys.argv[1]), sys.argv[2]
+BEGIN, END = "<!-- cap-evolve:router:begin -->", "<!-- cap-evolve:router:end -->"
+block = f"""{BEGIN}
+## cap-evolve
+
+cap-evolve is installed (skills in `{skills}`). When the user wants an agent capability (a skill,
+a tool/MCP surface, a system/agent prompt) to score higher on an eval — "optimize my skill",
+"raise the pass rate on these tasks", "my agent keeps failing these cases" — read the
+`using-cap-evolve` skill first: it resolves the on-disk state and names the next step. The paths:
+the phase chain (intake -> implement-and-check -> baseline -> the algorithm -> finalize ->
+report); `cap-evolve run --spec .capevolve/project/capevolve.yaml`, which presumes intake and
+enforces the check gate before spending budget; or `orchestration_mode: agent`, where
+`cap-evolve run` stops after baseline and hands the loop to you (unattended:
+`cap-evolve run --agent-driver <row>`, e.g. an ACP row such as `acp-opencode`).
+
+Honesty rules — enforced by cap-evolve's core, not by this file (this host has no hooks): never
+edit the test split, test rollouts, `splits.json` or gold/answer files; gate only on val; seal
+test exactly once; never finish an iteration while `cap-evolve check` is red.
+{END}
+"""
+text = path.read_text(encoding="utf-8") if path.exists() else ""
+if BEGIN in text and END in text:
+    head, rest = text.split(BEGIN, 1)
+    tail = rest.split(END, 1)[1].lstrip("\n")
+    text = head + block + (("\n" + tail) if tail else "")
+else:
+    text = (text.rstrip("\n") + "\n\n" if text.strip() else "") + block
+path.write_text(text, encoding="utf-8")
+print(f"  + router block in {path}")
+PYEOF
 fi
 
 cat <<EOF

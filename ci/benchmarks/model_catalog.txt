@@ -58,4 +58,8 @@ model llama-3-3-70b-instruct          ibm-rits/meta-llama/llama-3-3-70b-instruct
 model Mistral-Small-3.2-24B-Instruct  ibm-rits/mistralai/Mistral-Small-3.2-24B-Instruct-2506
 model DeepSeek-V3.2                   ibm-rits/deepseek-ai/DeepSeek-V3.2
 model gpt-oss-120b-a100               ibm-rits/openai/gpt-oss-120b-a100
+# GLM-5.3 (Z.ai): the open-model optimizer for the ACP rows (acp-opencode, docs/acp-agent.md).
+# Verified 2026-12-01 on RITS through a direct RITS endpoint (rits/zai-org/glm-5-3); lite-rits
+# serves RITS models by the same key, and ci_setup.sh's preflight probes it before any spend.
+model glm-5-3                         ibm-rits/zai-org/glm-5-3
 model Kimi-K2.7-Code                  ibm-rits/moonshotai/Kimi-K2.7-Code

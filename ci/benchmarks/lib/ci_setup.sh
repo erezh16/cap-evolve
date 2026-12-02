@@ -297,12 +297,26 @@ esac
 
 "$CAPEVOLVE_PY" -c "import cap_evolve; print('cap_evolve OK')"
 
+# The optimizer ROW this job runs (OPTIMIZER_SKILL, default claude-code — D12 of
+# docs/acp-agent.md). Install only what that row needs: the claude CLI for claude-code, the
+# pinned ACP agent for acp-claude / acp-opencode (acp-claude needs no claude CLI: §9 Q1), and
+# nothing for mock / acp-mock.
+OPTIMIZER_SKILL="${OPTIMIZER_SKILL:-claude-code}"
+# shellcheck source=ci/benchmarks/lib/optimizer_row.sh
+. "$(dirname "${BASH_SOURCE[0]}")/optimizer_row.sh"
+echo "optimizer row: $OPTIMIZER_SKILL ($(optimizer_family "$OPTIMIZER_SKILL") family)"
+if [ "$OPTIMIZER_SKILL" != "claude-code" ]; then
+  install_optimizer "$OPTIMIZER_SKILL" || exit 1
+  export PATH="$HOME/.local/bin:$PATH"
+fi
+
 # Ensure the claude-code optimizer CLI (the EDIT PROPOSER) is present. If a runner is
 # reprovisioned/rebooted the global npm install can vanish; without `claude` the benchmark
 # SILENTLY degrades — the optimizer fails every iteration with `cli_present:false`, no edit
 # is proposed, and every task reports best=seed / reward 0.000 as if it had "optimized".
 # Install idempotently into a user-writable prefix ($HOME/.local/bin is already on PATH and
 # exported below), then HARD-FAIL if it is still unavailable so a broken runner is loud.
+if [ "$OPTIMIZER_SKILL" = "claude-code" ]; then
 if ! command -v claude >/dev/null 2>&1; then
   command -v npm >/dev/null || { echo "::error:: npm required to install the claude-code optimizer"; exit 1; }
   echo "claude CLI missing — installing @anthropic-ai/claude-code into $HOME/.local"
@@ -315,6 +329,7 @@ command -v claude >/dev/null || {
   exit 1
 }
 echo "claude-code optimizer: $(command -v claude) ($(claude --version 2>/dev/null | head -1))"
+fi
 
 # Gateway preflight — ENTITLEMENT first, then BUDGET. The agent AND the optimizer share one
 # LiteLLM gateway, and both of these faults present identically: every rollout dies with
@@ -626,6 +641,8 @@ if command -v curl >/dev/null; then
       echo "|---|---|---|---|---|"
       echo "| agent | \`$PF_AGENT\` | \`$AGENT_MODEL_RESOLVED\` | $AGENT_PROVIDER | ${AGENT_PROVIDER_SKIPPED:--} |"
       echo "| optimizer | \`$PF_OPTIMIZER\` | \`$OPTIMIZER_MODEL_RESOLVED\` | $OPTIMIZER_PROVIDER | ${OPTIMIZER_PROVIDER_SKIPPED:--} |"
+      echo ""
+      echo "Optimizer row: \`${OPTIMIZER_SKILL:-claude-code}\`"
       echo ""
     } >> "$GITHUB_STEP_SUMMARY"
   fi

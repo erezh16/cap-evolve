@@ -57,6 +57,39 @@
 #                      AGENTS.md; gemini-cli GEMINI.md; opencode AGENTS.md; ibm-bob AGENTS.md.
 #                      Omit for openclaw/generic/mock.
 #
+# ACP rows (docs/acp-agent.md). A row with `transport: acp` is NOT shelled as a CLI: run-optimizer
+# launches `acp_command` and drives it as an Agent Client Protocol client over stdio, taking
+# cost, stop reason, tool calls and permission requests from the protocol. Its stdout payload is
+# the same as a CLI row's, so nothing downstream changes. Rows without `transport` are `cli`
+# rows and behave exactly as before. Extra keys (all scalar strings):
+#   transport          : "acp" (absent = cli).
+#   acp_command        : argv string that starts the agent speaking ACP on stdio. Expanded like
+#                        command_template (${VAR}, {self_dir}, {model} with its drop rule).
+#   acp_mode           : value for the agent's `mode` config option (or session/set_mode), e.g.
+#                        "bypassPermissions" / "build"; "" = leave the agent's default. A value
+#                        the agent does not offer is a setup error (exit 2).
+#   acp_session_meta   : OPTIONAL JSON object passed as `_meta` on session/new. MUST be
+#                        single-quoted: the stdlib reader turns an unquoted {…} into a nested
+#                        map. Placeholders are quoted JSON strings: a leaf equal to "{budget}"
+#                        becomes int(--budget), "{usd}" becomes float(--usd-budget); without the
+#                        flag that key (and any parent left empty) is dropped.
+#   acp_env            : OPTIONAL single-quoted JSON object of env vars the agent is spawned with
+#                        unless already set (a non-string value is passed as its JSON text).
+#   acp_model_env      : OPTIONAL env var set to --model before the agent is spawned (e.g.
+#                        ANTHROPIC_MODEL). --model is also matched against the agent's `model`
+#                        config option (exact value, then `…/<model>`, then a whole-id mention in
+#                        an option's name/description); no match and no acp_model_env = exit 2.
+#   background_tasks   : OPTIONAL "true" when the agent's shell tool can background a command and
+#                        report later (Claude Code's run_in_background). Not the same as parallel.
+#   acp_client_fs, acp_client_terminal : OPTIONAL "true" to serve the agent's fs/terminal
+#                        requests from cap-evolve (set only where a real agent was seen to use them).
+#   acp_price_in, acp_price_out : OPTIONAL USD per million tokens, used to price usage when the
+#                        agent reports no cost.
+#   acp_turn_factor    : OPTIONAL tool calls allowed per --budget turn when the row cannot pass the
+#                        turn budget natively (default "2").
+#   offline            : on an ACP row means ONLY "skip the binary-on-PATH check"; budgets,
+#                        pricing and the permission policy still apply.
+#
 # Per-CLI install/auth/flag prose lives in references/<name>.md.
 
 mock:
@@ -111,6 +144,7 @@ claude-code:
   skills_dir: ".claude/skills"
   instructions_file: "CLAUDE.md"
   parallel: "true"   # claude-code supports parallel subagents / worktrees (fan-out per issue)
+  background_tasks: "true"   # its Bash tool can run_in_background (host.py's briefing caps it)
 
 codex:
   command_template: "codex exec --sandbox workspace-write -m {model} {prompt_text}"
@@ -223,3 +257,82 @@ antigravity:
   json_flag: ""
   budget_flag: ""
   offline: "false"
+
+# ---- ACP rows (transport: acp) -------------------------------------------------------------
+
+acp-mock:
+  # The offline ACP counterpart of `mock`: a shipped stdlib ACP agent that applies the same
+  # mock_script.json edits over the protocol. Zero-API test vehicle for the ACP transport.
+  transport: "acp"
+  acp_command: "python3 {self_dir}/_mock_acp_agent.py"
+  env_keys: ""
+  install_url: ""
+  auth_notes: "No auth — deterministic, zero-API. Driven by mock_script.json (optional `acp` keys)."
+  offline: "true"
+
+acp-generic:
+  transport: "acp"
+  acp_command: "${CAPEVOLVE_ACP_AGENT_CMD}"
+  env_keys: "CAPEVOLVE_ACP_AGENT_CMD"
+  install_url: "https://agentclientprotocol.com/overview/agents"
+  auth_notes: "Set CAPEVOLVE_ACP_AGENT_CMD to the command that starts your agent in ACP mode; auth is the agent's own."
+  offline: "false"
+
+acp-claude:
+  # Claude through @agentclientprotocol/claude-agent-acp (Claude Agent SDK). Pinned: install
+  # with npm, never via npx (npx needs the network at run time and defeats the PATH check).
+  # maxTurns / maxBudgetUsd pass --budget / --usd-budget natively to the Claude Agent SDK (the
+  # adapter reports cost only at the END of a turn, so a client-side $ cap could not act
+  # mid-turn); disallowedTools Monitor mirrors the claude-code row (#431).
+  transport: "acp"
+  acp_command: "claude-agent-acp"
+  env_keys: "ANTHROPIC_API_KEY,ANTHROPIC_AUTH_TOKEN"
+  install_url: "npm i -g @agentclientprotocol/claude-agent-acp@0.113.0"
+  auth_notes: "Logged-in Claude Code, ANTHROPIC_API_KEY, or ANTHROPIC_BASE_URL + ANTHROPIC_AUTH_TOKEN for a gateway."
+  acp_mode: "bypassPermissions"
+  acp_model_env: "ANTHROPIC_MODEL"
+  acp_session_meta: '{"claudeCode":{"options":{"maxTurns":"{budget}","maxBudgetUsd":"{usd}","disallowedTools":["Monitor"]}}}'
+  offline: "false"
+  skills_dir: ".claude/skills"
+  instructions_file: "CLAUDE.md"
+  background_tasks: "true"
+
+acp-opencode:
+  # OpenCode (MIT) in ACP mode. Models come from its provider config: point OPENCODE_CONFIG at a
+  # file with an @ai-sdk/openai-compatible provider to reach RITS / any OpenAI-compatible API.
+  transport: "acp"
+  acp_command: "opencode acp"
+  env_keys: "OPENCODE_CONFIG"
+  install_url: "npm i -g opencode-ai@1.19.6"
+  auth_notes: "Per opencode's provider config (OPENCODE_CONFIG); keys via {env:VAR} in that file."
+  acp_mode: "build"
+  # opencode asks permission for any path outside its cwd and, by default, ENDS ITS TURN when
+  # cap-evolve's policy rejects one, which costs the whole iteration. continue_loop_on_deny
+  # makes it report the refusal to the model and carry on instead. It is merged over
+  # OPENCODE_CONFIG and skipped when you set OPENCODE_CONFIG_CONTENT yourself.
+  acp_env: '{"OPENCODE_CONFIG_CONTENT": {"experimental": {"continue_loop_on_deny": true}}}'
+  offline: "false"
+  skills_dir: ".opencode/skills"
+  instructions_file: "AGENTS.md"
+
+acp-codex:
+  # UNVERIFIED: shipped as a row, not yet run end to end by cap-evolve.
+  transport: "acp"
+  acp_command: "codex-acp"
+  env_keys: "OPENAI_API_KEY"
+  install_url: "npm i -g @zed-industries/codex-acp"
+  auth_notes: "UNVERIFIED with cap-evolve. codex login, or OPENAI_API_KEY."
+  offline: "false"
+  skills_dir: ".agents/skills"
+  instructions_file: "AGENTS.md"
+
+acp-gemini:
+  # UNVERIFIED: shipped as a row, not yet run end to end by cap-evolve.
+  transport: "acp"
+  acp_command: "gemini --experimental-acp"
+  env_keys: "GEMINI_API_KEY"
+  install_url: "https://github.com/google-gemini/gemini-cli"
+  auth_notes: "UNVERIFIED with cap-evolve. gemini auth, or GEMINI_API_KEY."
+  offline: "false"
+  skills_dir: ".gemini/skills"
+  instructions_file: "GEMINI.md"

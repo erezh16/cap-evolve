@@ -161,7 +161,8 @@ needs no server.
 | Path | Use it when | Start |
 |---|---|---|
 | **Claude Code plugin** | You use Claude Code and want slash commands + honesty hooks | `claude --plugin-dir ./plugins/cap-evolve` then follow [`RUN.md`](RUN.md) |
-| **Another coding-agent host** | Codex, Gemini, opencode, Cursor, Droid, Copilot, Kimi, Pi, Antigravity, openclaw, IBM Bob, bare | `./install.sh --host <name>` then follow [`RUN.md`](RUN.md) |
+| **Another coding-agent host** | Codex, Gemini, opencode, Goose, Cline, Cursor, Droid, Copilot, Kimi, Pi, Antigravity, openclaw, IBM Bob, bare | `./install.sh --host <name> --with-router` then follow [`RUN.md`](RUN.md) |
+| **Any ACP agent as the optimizer** | You want the optimizer (or the unattended agent-mode host) to be any [Agent Client Protocol](https://agentclientprotocol.com) agent, e.g. OpenCode on an open model, with cost, stop reasons, budgets and transcripts | `optimizer_skill: acp-opencode` (or `acp-claude`, `acp-generic`); `cap-evolve run --agent-driver acp-opencode` — see [`run-optimizer/references/acp.md`](skills/optimizers/run-optimizer/references/acp.md) |
 | **Manual adapter + CLI** | You want to wire the adapter yourself and drive `cap-evolve` directly | [Optimize your own agent](docs/OPTIMIZE_YOUR_OWN.md) |
 
 Each path shares the same core install and the same honesty guarantees. Full setup,

@@ -16,6 +16,16 @@ What claude-code actually exposes, checked against real runs (Claude Code 2.1.x)
 So tokens are metered here, at each checkpoint, from the session log. USD is not knowable
 until the session ends; ``attribute_usd`` spreads the session's real ``total_cost_usd`` over
 its checkpoints afterwards (host.py calls it).
+
+ACP host sessions (a ``transport: acp`` row, docs/acp-agent.md D9) are metered from the host
+transcript itself, selected when its synthesised init line says ``"acp": true``; no
+``~/.claude`` lookup. ``units`` there is the agent's cumulative ``usage_update.cost`` in USD at
+the checkpoint, so ``attribute_usd`` splits the session's total by the cost DELTAS between
+checkpoints. Tokens come only from prompt-response ``usage``, which exists once a turn ends,
+and never from ``usage_update.used``: that is context-window occupancy, not billed tokens. An
+agent that reports cost only at the end of its turn (claude-agent-acp 0.113.0) or not at all
+(opencode) leaves every checkpoint at 0 units, and the whole total lands in ``residual_usd``,
+which is honest about what is known.
 """
 
 from __future__ import annotations
@@ -33,6 +43,56 @@ _FIELDS = ("input_tokens", "output_tokens", "cache_read_input_tokens",
 # ponytail: one weight set for every model; a session mixing models with different ratios
 # (or 1h cache writes at 2x) splits approximately. Per-model weights if that ever matters.
 _WEIGHTS = (1.0, 5.0, 0.1, 1.25)
+
+
+def _acp_init(run_dir: Path) -> dict | None:
+    """The synthesised ``{"type": "system", "subtype": "init", "acp": true}`` line of an ACP
+    host transcript, or ``None`` for a Claude Code stream-json transcript (or none at all)."""
+    try:
+        with (run_dir / "host" / "transcript.jsonl").open(encoding="utf-8") as f:
+            for line in f:
+                try:
+                    o = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(o, dict) and o.get("subtype") == "init" and o.get("session_id"):
+                    return o if o.get("acp") is True else None
+    except OSError:
+        pass
+    return None
+
+
+def _acp_usage(run_dir: Path, init: dict) -> dict:
+    """Cumulative usage of an ACP host session, read from its own transcript."""
+    cost, tokens = 0.0, 0
+    try:
+        with (run_dir / "host" / "transcript.jsonl").open(encoding="utf-8") as f:
+            for line in f:
+                try:
+                    o = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(o, dict) or o.get("dir") != "in":
+                    continue
+                upd = ((o.get("params") or {}).get("update") or {}) if o.get("method") else {}
+                if upd.get("sessionUpdate") == "usage_update":
+                    c = upd.get("cost")
+                    if isinstance(c, dict) and str(c.get("currency") or "").upper() == "USD":
+                        try:
+                            cost = float(c.get("amount"))         # cumulative per ACP
+                        except (TypeError, ValueError):
+                            pass
+                res = o.get("result")
+                if "method" not in o and isinstance(res, dict) and isinstance(res.get("usage"), dict):
+                    u = res["usage"]
+                    total = u.get("totalTokens") or sum(int(u.get(k) or 0) for k in (
+                        "inputTokens", "outputTokens", "cachedReadTokens", "cachedWriteTokens"))
+                    tokens += int(total or 0)                    # per turn; sum the turns
+    except OSError:
+        pass
+    return {"session": str(init["session_id"]), "tokens": tokens, "units": cost,
+            "started": init.get("t") if isinstance(init.get("t"), (int, float)) else None,
+            "acp": True}
 
 
 def _session_id(run_dir: Path) -> str | None:
@@ -60,7 +120,11 @@ def _session_logs(sid: str) -> list[Path]:
 
 def usage(run_dir: Path) -> dict | None:
     """Cumulative usage of the host's CURRENT claude-code session, or None when there is
-    none to read (conversational mode, another agent CLI, or no session log on this box)."""
+    none to read (conversational mode, another agent CLI, or no session log on this box).
+    An ACP host session is read from its own transcript instead (see the module docstring)."""
+    init = _acp_init(Path(run_dir))
+    if init is not None:
+        return _acp_usage(Path(run_dir), init)
     sid = _session_id(Path(run_dir))
     logs = _session_logs(sid) if sid else []
     if not logs:

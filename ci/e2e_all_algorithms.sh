@@ -16,6 +16,10 @@
 #       Driving those loops to a gate decision requires an agent and is done separately.
 #
 # Exits non-zero on the first failure. Prints one JSON summary line per algorithm.
+#
+# CAPEVOLVE_E2E_OPTIMIZER picks the optimizer row the deterministic loops use (default `mock`).
+# `acp-mock` runs the same edits through the ACP transport (an offline ACP agent), and then
+# also asserts that the optimizer cost it reports over the protocol reached the run's budget.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
@@ -30,6 +34,7 @@ export PYTHONPATH="$REPO/core"
 export CAPEVOLVE_SKILLS_DIR="$REPO/skills"
 export CAPEVOLVE_TOY_DATA="$REPO/benchmarks/toy/examples/calc"
 export CAPEVOLVE_MOCK_SCRIPT="$REPO/benchmarks/toy/examples/calc/mock_script.json"
+OPTIMIZER="${CAPEVOLVE_E2E_OPTIMIZER:-mock}"
 
 DETERMINISTIC="hill-climb gepa skillopt"
 AGENT_MODE="evograph agent-optimize"
@@ -44,15 +49,16 @@ scaffold() {
   cp -R "$REPO/benchmarks/toy/examples/calc/capability"    "$d/seed_capability"
   cp    "$REPO/benchmarks/_scaffold/project/capevolve.yaml" "$d/.capevolve/project/capevolve.yaml"
   # Flat key rewrite only - the zero-dependency spec reader does not parse inline maps.
-  "$PY" - "$d/.capevolve/project/capevolve.yaml" "$alg" "$mode" <<'PYEOF'
+  "$PY" - "$d/.capevolve/project/capevolve.yaml" "$alg" "$mode" "$OPTIMIZER" <<'PYEOF'
 import re, sys
-path, alg, mode = sys.argv[1], sys.argv[2], sys.argv[3]
+path, alg, mode, optimizer = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 src = open(path).read()
 def setkey(text, key, val):
     pat = re.compile(rf"^({re.escape(key)}:)([^\n]*)$", re.M)
     return pat.sub(lambda m: f"{key}: {val}", text) if pat.search(text) else text + f"\n{key}: {val}\n"
 src = setkey(src, "algorithm_skill", alg)
 src = setkey(src, "orchestration_mode", mode)
+src = setkey(src, "optimizer_skill", optimizer)
 open(path, "w").write(src)
 PYEOF
   echo "$d"
@@ -72,9 +78,9 @@ for alg in $DETERMINISTIC; do
   if [ -z "$rd" ]; then
     echo "FAIL $alg: no run_e2e dir under $d" >&2; fail=1; continue
   fi
-  if ! "$PY" - "$rd" "$alg" <<'PYEOF'
+  if ! "$PY" - "$rd" "$alg" "$OPTIMIZER" <<'PYEOF'
 import json, pathlib, sys
-rd, alg = pathlib.Path(sys.argv[1]), sys.argv[2]
+rd, alg, optimizer = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3]
 missing = [n for n in ("events.jsonl", "baseline.json", "final.json") if not (rd / n).exists()]
 assert not missing, f"{alg}: run dir missing {missing}"
 final = json.loads((rd / "final.json").read_text())
@@ -89,7 +95,12 @@ assert kinds & {"step", "skillopt_step", "gepa_val_gate"}, f"{alg}: no step even
 assert base_val.get("reward") == 0.0, f"{alg}: baseline val {base_val.get('reward')!r}, expected 0.0"
 assert final["test"]["reward"] == 1.0, f"{alg}: sealed test {final['test']['reward']!r}, expected 1.0"
 assert final["best_id"] != final["baseline_id"], f"{alg}: nothing was accepted (best == baseline)"
-print(json.dumps({"algorithm": alg, "mode": "deterministic", "ok": True,
+spent = (json.loads((rd / "state.json").read_text()).get("spent") or {})
+if optimizer == "acp-mock":
+    # The ACP mock reports cost through usage_update; it must reach the harness's budget.
+    assert (spent.get("optimizer_usd") or 0) > 0, f"{alg}: acp-mock cost not booked: {spent}"
+print(json.dumps({"algorithm": alg, "mode": "deterministic", "ok": True, "optimizer": optimizer,
+                  "optimizer_usd": spent.get("optimizer_usd"),
                   "run_dir": str(rd), "best_id": final["best_id"],
                   "baseline_val": base_val.get("reward"),
                   "test_reward": final["test"]["reward"], "test_delta": final["test_delta"],
@@ -142,4 +153,4 @@ done
 
 echo "artifacts: $OUT"
 [ "$fail" -eq 0 ] || { echo "E2E FAILED" >&2; exit 1; }
-echo "E2E OK: all 5 algorithms verified (3 full loops, 2 agent-mode handoffs)"
+echo "E2E OK: all 5 algorithms verified (3 full loops, 2 agent-mode handoffs; optimizer $OPTIMIZER)"

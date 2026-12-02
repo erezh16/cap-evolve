@@ -93,6 +93,7 @@ on:
           - "Mistral-Small-3.2-24B-Instruct"
           - "DeepSeek-V3.2"
           - "gpt-oss-120b-a100"
+          - "glm-5-3"
           - "Kimi-K2.7-Code"
           - "ibm-ete-int/aws/claude-haiku-5-5"
           - "ibm-ete-int/aws/claude-opus-5"
@@ -187,9 +188,15 @@ on:
           - "ibm-rits/mistralai/Mistral-Small-3.2-24B-Instruct-2506"
           - "ibm-rits/deepseek-ai/DeepSeek-V3.2"
           - "ibm-rits/openai/gpt-oss-120b-a100"
+          - "ibm-rits/zai-org/glm-5-3"
           - "ibm-rits/moonshotai/Kimi-K2.7-Code"
+      optimizer:
+        description: "Optimizer row (skills/optimizers/registry.yaml) — the coding agent that proposes edits. claude-code (default) = the Claude Code CLI, as every run before this input. acp-claude = Claude through the Agent Client Protocol (claude-agent-acp). acp-opencode = OpenCode (MIT) over ACP, reaching optimizer_model's OpenAI-compatible provider natively: with an open model such as glm-5-3 on RITS no Claude component runs at all. mock = the offline deterministic editor (zero API). See docs/acp-agent.md."
+        type: choice
+        default: claude-code
+        options: [claude-code, acp-claude, acp-opencode, mock]
       optimizer_model:
-        description: "Optimization model — the Claude Code optimizer's model. A plain name (listed first, from ci/benchmarks/model_catalog.txt) runs on the first provider that serves it and has budget: ibm-rits, then ibm-ete-int, then ibm-ete. A prefixed id pins one provider with no fallback: \"ibm-ete-int/<model>\" or \"ibm-ete/<model>\" = one of the two ete-litellm gateways; \"ibm-rits/<vendor>/<model>\" = RITS; the claude-code CLI reaches it through a per-job Anthropic Messages proxy, since lite-rits cannot serve /v1/messages (see ci/benchmarks/lib/rits_messages_proxy.sh)."
+        description: "Optimization model — the model the `optimizer` row runs (a Claude model for claude-code / acp-claude; any model for acp-opencode). A plain name (listed first, from ci/benchmarks/model_catalog.txt) runs on the first provider that serves it and has budget: ibm-rits, then ibm-ete-int, then ibm-ete. A prefixed id pins one provider with no fallback: \"ibm-ete-int/<model>\" or \"ibm-ete/<model>\" = one of the two ete-litellm gateways; \"ibm-rits/<vendor>/<model>\" = RITS; the claude-code / acp-claude rows reach it through a per-job Anthropic Messages proxy, since lite-rits cannot serve /v1/messages (see ci/benchmarks/lib/rits_messages_proxy.sh); acp-opencode needs no proxy."
         type: choice
         default: "claude-opus-4-8"
         options:
@@ -217,6 +224,7 @@ on:
           - "Mistral-Small-3.2-24B-Instruct"
           - "DeepSeek-V3.2"
           - "gpt-oss-120b-a100"
+          - "glm-5-3"
           - "Kimi-K2.7-Code"
           - "ibm-ete-int/aws/claude-haiku-5-5"
           - "ibm-ete-int/aws/claude-opus-5"
@@ -307,6 +315,7 @@ on:
           - "ibm-rits/mistralai/Mistral-Small-3.2-24B-Instruct-2506"
           - "ibm-rits/deepseek-ai/DeepSeek-V3.2"
           - "ibm-rits/openai/gpt-oss-120b-a100"
+          - "ibm-rits/zai-org/glm-5-3"
           - "ibm-rits/moonshotai/Kimi-K2.7-Code"
       optimizer_usd_per_iter:
         description: "Per-iteration $ cap on the optimizer. LEAVE BLANK for the tier default: smoke $50/iteration, every other tier unlimited. 0 disables the cap explicitly; set e.g. 4.0 to bound spend. In agent-optimize mode the whole loop is one agent process, so the per-iteration cap becomes a whole-loop ceiling of cap x iterations."
@@ -598,6 +607,9 @@ jobs:
       # provider actually used is chosen by ci_setup.sh and exported as *_MODEL_RESOLVED.
       AGENT_MODEL: ${{ github.event.inputs.agent_model || 'gpt-oss-120b' }}
       OPTIMIZER_MODEL: ${{ github.event.inputs.optimizer_model || 'claude-opus-4-8' }}
+      # The optimizer ROW (docs/acp-agent.md). A PR-label run has no inputs, so it keeps the
+      # claude-code CLI exactly as before (D12); ci_setup.sh installs it and run_suite.sh wires it.
+      OPTIMIZER_SKILL: ${{ github.event.inputs.optimizer || 'claude-code' }}
       # Smoke defaults to a $50/iteration cap (fast regression, generous headroom);
       # full stays unlimited by default. An explicit `optimizer_usd_per_iter`
       # dispatch input overrides this for whichever tier(s) run in that dispatch.
@@ -779,6 +791,7 @@ jobs:
             "optimizer_model_requested": "${OPTIMIZER_MODEL:-claude-opus-4-8}",
             "agent_provider": "${AGENT_PROVIDER:-}",
             "optimizer_provider": "${OPTIMIZER_PROVIDER:-}",
+            "optimizer_skill": "${OPTIMIZER_SKILL:-claude-code}",
             "agent_provider_skipped": "${AGENT_PROVIDER_SKIPPED:-}",
             "optimizer_provider_skipped": "${OPTIMIZER_PROVIDER_SKIPPED:-}",
             "gate_k_se": $gate_k_se,

@@ -13,6 +13,11 @@ specs keep working unchanged.
 
 The ``mock`` row is fully offline: it runs the colocated ``_mock_apply.py`` (a
 deterministic JSON-driven editor), so zero-API e2e tests never touch a network.
+
+Rows with ``transport: acp`` launch an Agent Client Protocol agent (``acp_command``) and
+drive it as an ACP client (``_acp_transport.py``), printing the same one-object payload with
+``cost``/``stop`` taken from the protocol. ``acp-mock`` is the offline ACP counterpart of
+``mock`` (``_mock_acp_agent.py``).
 """
 
 from __future__ import annotations
@@ -29,6 +34,7 @@ from pathlib import Path
 
 import _bootstrap  # noqa: F401
 
+import _acp_transport
 from cap_evolve.specfile import read_yaml
 
 # Old per-CLI skill names that callers may still pass; they map 1:1 to a row.
@@ -255,7 +261,14 @@ def _stop_info(raw) -> dict:
 #: log scrubber does, and costs one pass over the text.
 _SECRET_ENV = ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL",
                "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "GH_TOKEN",
-               "GITHUB_TOKEN")
+               "GITHUB_TOKEN",
+               # OpenAI-compatible endpoints (RITS, LiteLLM gateways) reached by ACP agents
+               # such as opencode, and the keys other agent rows read.
+               "OPENAI_BASE_URL", "OPENAI_API_BASE", "RITS_API_KEY", "RITS_API_KET",
+               "GLM_KEY", "MOONSHOT_API_KEY", "FACTORY_API_KEY", "CURSOR_API_KEY",
+               # The key CI's acp-opencode OPENCODE_CONFIG reads ({env:…}; ci/benchmarks/lib/
+               # optimizer_row.sh).
+               "CAPEVOLVE_OPENCODE_KEY")
 
 
 def _redact(text: str, extra_keys=()) -> str:
@@ -415,16 +428,33 @@ def main(argv=None) -> int:
                         "the row's json_flag contains --output-format)")
     p.add_argument("--budget", type=int, default=None,
                    help="per-iteration cap rendered into the registry row's budget_flag "
-                        "(e.g. claude-code → --max-turns N); ignored if the row has none")
+                        "(e.g. claude-code → --max-turns N); ignored if the row has none. "
+                        "ACP rows: a tool-call cap enforced with session/cancel")
     p.add_argument("--usd-budget", type=float, default=None,
                    help="per-iteration USD cap rendered into the row's usd_budget_flag "
                         "(e.g. claude-code → --max-budget-usd N), enforced by the optimizer "
-                        "CLI itself; ignored if the row has none (e.g. ibm-bob)")
+                        "CLI itself; ignored if the row has none (e.g. ibm-bob). ACP rows: "
+                        "cancelled when the agent's running usage_update cost reaches it")
     p.add_argument("--transcript", default=os.environ.get("CAPEVOLVE_OPTIMIZER_TRANSCRIPT"),
                    help="write the agent CLI's FULL output here (secret values redacted). "
                         "When the registry row has a transcript_flag it is used instead of "
                         "json_flag, so the record contains every turn and tool call rather "
                         "than only the final result object")
+    p.add_argument("--timeout", type=float, default=None,
+                   help="ACP rows: cancel the turn (session/cancel, then a grace period, then "
+                        "kill) after this many seconds. Default none. CLI rows ignore it")
+    p.add_argument("--price-in", type=float, default=None,
+                   help="ACP rows: USD per million input tokens, used to price usage when the "
+                        "agent reports no cost (0 allowed). Overrides the row's acp_price_in")
+    p.add_argument("--price-out", type=float, default=None,
+                   help="ACP rows: USD per million output tokens (see --price-in)")
+    p.add_argument("--run-dir", default=None,
+                   help="ACP rows: the run this step belongs to, for the permission policy's "
+                        "sealed-path rules (default $CAPEVOLVE_RUN_DIR, else found from the "
+                        "workdir)")
+    p.add_argument("--allow-root", action="append", default=None,
+                   help="ACP rows: an extra directory the agent may access besides its workdir "
+                        "(repeatable; also $CAPEVOLVE_ACP_ALLOWED_ROOTS, os.pathsep-separated)")
     p.add_argument("--list", action="store_true", help="list known optimizers and exit")
     args = p.parse_args(argv)
 
@@ -457,6 +487,22 @@ def main(argv=None) -> int:
               f"--prompt file does not exist: {prompt_path}"}))
         return 2
     prompt_text = prompt_path.read_text(encoding="utf-8")
+
+    # ACP rows (``transport: acp``) are driven as an ACP client instead of shelling a CLI:
+    # the whole prompt goes over the protocol (no argv limit), and cost/stop/transcript come
+    # from the protocol rather than scraped stdout. The CLI path below is untouched.
+    if _acp_transport.is_acp_row(row):
+        extra_keys = tuple(str(row.get("env_keys", "")).replace(",", " ").split())
+        try:
+            return _acp_transport.run_acp(
+                args, row, name=name, workdir=workdir, prompt_path=prompt_path,
+                prompt_text=prompt_text, build_command=build_command,
+                redact=lambda text: _redact(text, extra_keys),
+                resolve_env_keys=_resolve_env_keys, self_dir=_self_dir())
+        except Exception as e:  # noqa: BLE001 — stdout must stay exactly one JSON object
+            print(json.dumps({"optimizer": name, "transport": "acp", "cli_present": True,
+                              "returncode": 1, "error": f"{type(e).__name__}: {e}"}))
+            return 1
 
     # A row that inlines {prompt_text} is bounded by the per-argument exec limit. Test the
     # EXPANDED template: the generic/openclaw rows carry their command in an env var
