@@ -82,7 +82,22 @@ events plus optimizer cost from `step` events, matching `Spent.total_usd` in `st
 Event text is stripped of control characters before it reaches your terminal, so an
 optimizer's stderr can never move the cursor, clear the screen, or forge a progress line.
 
-## 5. Where to next
+## 5. Choosing an optimizer
+
+The toy example's optimizer is `mock`, an offline editor. A real run names a registry row in
+`capevolve.yaml` as `optimizer_skill` (the default spec and every committed example keep their
+current choice). The rows fall into three groups:
+
+| `optimizer_skill` | What proposes the edits |
+|---|---|
+| `claude-code`, `codex`, `gemini-cli`, `opencode`, … | that agent's CLI, run headless |
+| `acp-opencode`, `acp-claude`, `acp-generic` (`acp-codex`, `acp-gemini` unverified) | any [Agent Client Protocol](https://agentclientprotocol.com) agent, with cost, stop reasons, per-iteration turn/$/time caps, a permission guard and a full transcript taken from the protocol. `acp-opencode` runs OpenCode on any OpenAI-compatible model, so no Claude component is needed |
+| `mock`, `acp-mock` | offline, deterministic, zero-API (tests and CI) |
+
+To try the ACP path offline: `CAPEVOLVE_E2E_OPTIMIZER=acp-mock bash ci/e2e_all_algorithms.sh`.
+Details: [`skills/optimizers/run-optimizer/references/acp.md`](../skills/optimizers/run-optimizer/references/acp.md).
+
+## 6. Where to next
 
 | You want to… | Go to |
 |---|---|

@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Plan approved for implementation; **nothing below is implemented yet** unless a stage in §8 is marked done |
+| **Status** | **Implemented** (2026-12-02): stages 0–8 are done and Stage 9's docs are written (see the [progress table](#progress)). The benchmark CI smoke was not dispatched (Stage 6 note). The upstream PR and its review cycles wait on the user |
 | **Branch** | `acp-agent` on `origin` (`git@github.com:erezh16/cap-evolve.git`), kept current with `upstream/main` (`git@github.com:skillberry-ai/cap-evolve.git`) |
 | **Written against** | `upstream/main` @ `0e42d0fc` (2026-11-30) |
 | **Goal** | Every place where cap-evolve itself uses a coding agent can use **any ACP-compliant agent**, with the same observability and safety Claude Code gets today, and Claude Code stops being a requirement. |
@@ -806,7 +806,7 @@ file is safe to keep in `/tmp`, but never commit it. Real-agent tests read `CAPE
 | 6 | CI and benchmark wiring for ACP optimizers | ☑ code + fork CI green; benchmark smoke not dispatched (user decision: no upstream push; the fork has no runner or secrets) |
 | 7 | Local comparison evidence (no default change) | ☑ |
 | 8 | Interactive pipeline portability (installer, router, docs) | ☑ |
-| 9 | Documentation, changelog, PR and review cycles | ☐ |
+| 9 | Documentation, changelog, PR and review cycles | ◐ docs, changelog and final gate done; the upstream PR and its review cycles wait on the user |
 
 Every stage follows this sequence:
 
