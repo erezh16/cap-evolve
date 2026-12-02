@@ -3,7 +3,9 @@
 # ============================================================================
 #
 # The general pipeline regression on a real benchmark: agent aws/gpt-oss-120b,
-# optimizer Claude Code @ claude-opus-4-8, 1 iteration, 1 trial, via the adapter template.
+# optimizer Claude Code @ claude-opus-4-8 by default (the `optimizer` / `optimizer_model`
+# dispatch inputs pick another row, e.g. acp-opencode on an open model — docs/acp-agent.md),
+# 1 iteration, 1 trial, via the adapter template.
 # Runs the same run_suite.sh path benchmarks.yml uses, scoped to a single-task
 # "integration" tier (ci/benchmarks/<bench>/integration/tasks.json = [task 9]).
 #
@@ -38,6 +40,15 @@ on:
         type: choice
         default: tau2
         options: [tau2, tau2_sierra, tau2_sierra_blackbox, appworld]
+      optimizer:
+        description: "Optimizer row (skills/optimizers/registry.yaml). claude-code (default) = the Claude Code CLI, as every run before this input. acp-claude = Claude over the Agent Client Protocol. acp-opencode = OpenCode over ACP on optimizer_model's OpenAI-compatible provider (with glm-5-3 on RITS, no Claude component). mock = offline. See docs/acp-agent.md."
+        type: choice
+        default: claude-code
+        options: [claude-code, acp-claude, acp-opencode, mock]
+      optimizer_model:
+        description: "The optimizer's model: a plain name from ci/benchmarks/model_catalog.txt (provider chosen in its order) or a prefixed id (ibm-rits/…, ibm-ete-int/…, ibm-ete/…). Default claude-opus-4-8, as before this input."
+        type: string
+        default: "claude-opus-4-8"
   pull_request:
     types: [labeled]
 
@@ -73,11 +84,16 @@ jobs:
       # ci_setup.sh's provider preflight reads AGENT_MODEL and does not load overrides. Every other
       # leg keeps run_suite.sh's default.
       AGENT_MODEL: ${{ (github.event.inputs.bench || 'tau2') == 'appworld' && 'gpt-oss-120b-a100' || '' }}
+      # The optimizer row and its model, in the JOB env so ci_setup.sh's install and provider
+      # preflight see them as well as run_suite.sh. A PR-label run has no inputs: the defaults
+      # reproduce exactly the run this workflow made before these inputs existed.
+      OPTIMIZER_SKILL: ${{ github.event.inputs.optimizer || 'claude-code' }}
+      OPTIMIZER_MODEL: ${{ github.event.inputs.optimizer_model || 'claude-opus-4-8' }}
     steps:
       - uses: actions/checkout@v4
       - name: Setup runner env
         run: bash ci/benchmarks/lib/ci_setup.sh "$BENCH"
-      - name: Run task-9 end-to-end (agent gpt-oss-120b, optimizer claude-opus-4-8)
+      - name: Run task-9 end-to-end (optimizer ${{ github.event.inputs.optimizer || 'claude-code' }} @ ${{ github.event.inputs.optimizer_model || 'claude-opus-4-8' }})
         env:
           TIER: integration
           ITERATIONS: "1"

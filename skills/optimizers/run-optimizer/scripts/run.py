@@ -265,7 +265,10 @@ _SECRET_ENV = ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"
                # OpenAI-compatible endpoints (RITS, LiteLLM gateways) reached by ACP agents
                # such as opencode, and the keys other agent rows read.
                "OPENAI_BASE_URL", "OPENAI_API_BASE", "RITS_API_KEY", "RITS_API_KET",
-               "GLM_KEY", "MOONSHOT_API_KEY", "FACTORY_API_KEY", "CURSOR_API_KEY")
+               "GLM_KEY", "MOONSHOT_API_KEY", "FACTORY_API_KEY", "CURSOR_API_KEY",
+               # The key CI's acp-opencode OPENCODE_CONFIG reads ({env:…}; ci/benchmarks/lib/
+               # optimizer_row.sh).
+               "CAPEVOLVE_OPENCODE_KEY")
 
 
 def _redact(text: str, extra_keys=()) -> str:

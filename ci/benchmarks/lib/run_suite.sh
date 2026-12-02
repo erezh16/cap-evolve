@@ -216,14 +216,24 @@ OPTIMIZER_MODEL_WIRE="$RESOLVED_MODEL"; OPTIMIZER_API_BASE="$RESOLVED_API_BASE";
 # (SKILLSBENCH_AGENT_*/RFE_AGENT_*) that their adapters check BEFORE falling back to
 # ANTHROPIC_BASE_URL/ANTHROPIC_AUTH_TOKEN — see benchmarks/skillsbench/template/adapter.py's
 # _gateway_env() and benchmarks/rfe_creator/template/adapter.py's _harness_env().
-export ANTHROPIC_BASE_URL="$OPTIMIZER_API_BASE"
-export ANTHROPIC_AUTH_TOKEN="$OPTIMIZER_API_KEY"
-# An ibm-rits OPTIMIZER cannot use lite-rits for this: the claude CLI needs /v1/messages, and
-# lite-rits answers that route with HTTP 500 (see rits_messages_proxy.sh). Start a private
-# Anthropic-to-OpenAI proxy for the job, which re-points the two vars above at itself. This
-# does not touch the agent's path: an ibm-rits AGENT keeps calling lite-rits's
+#
+# Which optimizer ROW runs (OPTIMIZER_SKILL, default claude-code) decides the rest of the wiring:
+# optimizer_row.sh exports the two vars above for every row (unchanged), and for acp-opencode
+# writes an OPENCODE_CONFIG that reaches the same OpenAI-compatible provider natively (no
+# Messages proxy, no Claude component). It also sets OPTIMIZER_SPEC_MODEL (the spec's
+# optimizer_model) and OPTIMIZER_PRICE_YAML (0/0 on RITS, so cost is booked as 0.0, not unknown).
+OPTIMIZER_SKILL="${OPTIMIZER_SKILL:-claude-code}"
+# shellcheck source=ci/benchmarks/lib/optimizer_row.sh
+. "$LIB_DIR/optimizer_row.sh"
+wire_optimizer "$OPTIMIZER_SKILL" "$RESOLVED_PROVIDER" "$OUT/optimizer" || {
+  echo "::error::could not wire optimizer row '$OPTIMIZER_SKILL'"; exit 1; }
+echo ">>> optimizer row: $OPTIMIZER_SKILL ($(optimizer_family "$OPTIMIZER_SKILL") family, model $OPTIMIZER_SPEC_MODEL)" >&2
+# An ibm-rits OPTIMIZER on a claude-family row cannot use lite-rits for this: the claude CLI needs
+# /v1/messages, and lite-rits answers that route with HTTP 500 (see rits_messages_proxy.sh). Start
+# a private Anthropic-to-OpenAI proxy for the job, which re-points the two vars above at itself.
+# This does not touch the agent's path: an ibm-rits AGENT keeps calling lite-rits's
 # /chat/completions, which works.
-if [ "$RESOLVED_PROVIDER" = "ibm-rits" ]; then
+if [ "$OPTIMIZER_NEEDS_RITS_PROXY" = "1" ]; then
   # shellcheck source=ci/benchmarks/lib/rits_messages_proxy.sh
   . "$LIB_DIR/rits_messages_proxy.sh"
   start_rits_messages_proxy "$OPTIMIZER_MODEL_WIRE" "$OPTIMIZER_API_KEY" || exit 1
@@ -1159,8 +1169,7 @@ fi
 cat > "$PROJ/capevolve.yaml" <<YAML
 capabilities:       $CAPS
 capability_path:    seed_capability
-optimizer_skill:    claude-code
-optimizer_model:    $OPTIMIZER_MODEL_WIRE
+$(optimizer_spec_lines "$OPTIMIZER_SKILL")
 target_model:       $AGENT_MODEL_WIRE
 optimizer_max_turns:    ${OPTIMIZER_MAX_TURNS:-80}
 optimizer_usd_per_iter: ${OPTIMIZER_USD_PER_ITER:-0}
@@ -1248,7 +1257,7 @@ if [ "$ORCH_MODE" = "agent" ]; then
   echo ">>> agent mode — handing the loop to the headless host (turns=$HOST_TURNS)" >&2
   "$PY" "$REPO/skills/algorithms/agent-optimize/scripts/host.py" \
         --run-dir "$RUN_DIR" --project "$PROJ" \
-        --agent claude-code --model "$OPTIMIZER_MODEL_WIRE" \
+        --agent "$OPTIMIZER_SKILL" --model "$OPTIMIZER_SPEC_MODEL" \
         --budget "$HOST_TURNS" "${HOST_USD_ARGS[@]}" </dev/null || \
     echo "::error::agent-optimize host exited non-zero for $BENCH — see its JSON above"
 fi
