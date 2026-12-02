@@ -3,7 +3,7 @@
 *Research report, 2026-11-29. Scope: skillberry assets (cap-evolve, skillberry-store,
 skillberry-proxy-agent, rubrica, simulation-harness) combined with cortex and/or moca.*
 
-*Version 3.3, 2026-12-01. Earlier versions are in git history ([§13](#13-version-history)).*
+*Version 3.4, 2026-12-02. Earlier versions are in git history ([§13](#13-version-history)).*
 
 ---
 
@@ -39,7 +39,7 @@ How the pieces divide the work:
 - **cortex** measures, enforces and routes.
 - **moca** isolates execution where that must be enforced.
 - **cap-evolve and rubrica** gate every version on held-out evidence.
-- **A human approval step** (the circled H in the charts) checks, where policy requires it,
+- **A human approval step** (the human icon, a person bust, in the charts) checks, where policy requires it,
   that a gate-passed version still fits company policy, domain knowledge and users'
   preferences before it reaches agents.
 
@@ -551,7 +551,7 @@ flowchart LR
   end
   LLM["Model provider / gateway"]
 
-  S --> HU(("H"))
+  S --> HU(("👤 human<br/>approval"))
   HU -->|"skills: mounted skill dir (vNFS/WebDAV) or MCP"| A
   A -->|HTTPS_PROXY| P1
   P1 -->|"version served per session"| S
@@ -917,16 +917,36 @@ safety caveats in [§8.7](#87-safety-invariants-and-risks-of-the-layered-agent).
 
 ```mermaid
 flowchart LR
-  A["Agent (unchanged)<br/>Claude Code · Codex · Bob · vendor agent"] -->|"HTTPS_PROXY"| CX["cortex<br/>skillberry-agent plugin<br/>skills in use · cost · outcome"]
+  A["Agent (unchanged)<br/>Claude Code · Codex · Bob · vendor agent"] -->|"HTTPS_PROXY"| CX
+  subgraph PLUG["cortex plug-in: one plug-in to the user"]
+    CX["cortex<br/>skillberry-agent plugin<br/>skills in use · cost · outcome"]
+    subgraph SB["skillberry components behind the plug-in (e.g. local Docker)"]
+      CE["cap-evolve<br/>held-out gate"]
+      R["rubrica + simulation-harness<br/>generated benchmark"]
+      S["skillberry-store"]
+    end
+  end
   CX --> LLM["LLM"]
-  CX -->|"traces, usage"| CE["cap-evolve<br/>held-out gate"]
+  CX -->|"traces, usage"| CE
   EXT["external benchmark"] --> CE
-  CX -->|"scrubbed traces"| R["rubrica + simulation-harness<br/>generated benchmark"]
+  CX -->|"scrubbed traces"| R
   R --> CE
-  CE -->|"optimized version + benchmark results"| S["skillberry-store"]
-  S --> HU(("H"))
+  CE -->|"optimized version + benchmark results"| S
+  S --> HU(("👤 human<br/>approval"))
   HU -->|"re-export: mount / MCP"| A
+  style SB stroke-dasharray: 3 3
 ```
+
+**Packaging: one plug-in.** To the user, the whole system is a single cortex plug-in,
+installed and configured like any other (`agentop`). Behind it, the skillberry components
+run as their own deployment, for example a local Docker Compose stack on the developer's
+machine or a shared team service, and the plug-in talks to them:
+
+- skillberry-store;
+- cap-evolve;
+- rubrica and simulation-harness, when a benchmark is generated.
+
+The charts show this as a dotted outline hanging from the bottom of the cortex box.
 
 **Modules.** The same engine, with different triggers and outputs, serves two more buyers.
 
@@ -1436,7 +1456,7 @@ promotes the val-gated winner to `approved`.
 flowchart TB
   subgraph RUN["Agent path (benchmark & production)"]
     AG["Unmodified agent<br/>Claude Code · Codex · Bob · business agent"] -->|"HTTPS_PROXY"| CX["cortex<br/>skillberry plugin<br/>(measure · enforce · inject)"]
-    S[(skillberry-store)] --> HU(("H"))
+    S[(skillberry-store)] --> HU(("👤 human<br/>approval"))
     HU -->|"A0: skills via mounted dir / MCP"| AG
     CX -->|"version served per session"| S
     CX -->|"A: inject only for agents without skills"| LLM["LLM"]
@@ -1566,7 +1586,7 @@ system crosses**. The combined system has two paths to the world:
 | S5 | Hidden side effects make the agent's memory, undo and audit trail wrong | UC1 | Hidden tools must be side-effect-free, or report their effects in the returned text. Log every hidden call against the session | "Every action is attributable to a session and a layer version" |
 | S6 | One faulty layer version reaches the whole fleet at once | UC1, UC2 | Signed versions, shadow-arm staging, percentage rollout, one-step rollback | "Rollback in one step" |
 | S7 | Effects outside the session (generated code calling forbidden APIs later) | All | Output review and CI policy. Out of scope for in-session enforcement, and stated as such | — |
-| S8 | A gate-passed version is released automatically although it conflicts with company policy, domain knowledge or users' preferences | UC1-UC3 | Human approval step (H) before `approved`, with review depth set by policy and risk class; user-level pinning and opt-out | "No version reaches agents without the approval its risk class requires" |
+| S8 | A gate-passed version is released automatically although it conflicts with company policy, domain knowledge or users' preferences | UC1-UC3 | Human approval step (human icon) before `approved`, with review depth set by policy and risk class; user-level pinning and opt-out | "No version reaches agents without the approval its risk class requires" |
 
 ## 9. Ranking summary and charts
 
@@ -1682,7 +1702,7 @@ gantt
 | Shell agents bypass MCP-only simulators (REST/CLI calls to real hostnames), so "no side effects" holds only by blocking, not simulating | UC4 | REST front-end on simulation-harness, DNS/egress mapping in moca microVMs, explicit policy for non-simulated destinations (UC4 gaps G1-G6) |
 | Untrusted skill or MCP code executed during verification | UC3 | Run only in moca microVMs with no NIC and allowlisted egress; never on shared hosts |
 | A faulty layer version reaches the whole fleet at once | UC1, UC2 | Signed versions, shadow staging, one-step rollback ([§8.7](#87-safety-invariants-and-risks-of-the-layered-agent), S6) |
-| A measured improvement is released without checking policy, domain or preference fit | UC1-UC3 | Human approval step (H) before `approved`; risk-based review depth; user pinning and opt-out ([§8.7](#87-safety-invariants-and-risks-of-the-layered-agent), S8) |
+| A measured improvement is released without checking policy, domain or preference fit | UC1-UC3 | Human approval step (human icon) before `approved`; risk-based review depth; user pinning and opt-out ([§8.7](#87-safety-invariants-and-risks-of-the-layered-agent), S8) |
 | The human approval step becomes a bottleneck, so releases stall | UC1-UC3 | Auto-release for low-risk change classes, batched reviews, and the evaluation record shown to the reviewer |
 | All partner integration is new design work, and partner projects are pre-1.0 and fast-moving | All | Pin versions. Contribute upstream instead of forking |
 
@@ -1809,3 +1829,4 @@ Earlier versions are kept in git history on this branch.
 | v3.1 | 2026-12-01 | Black-box case refined by the owner: cortex identifies the skills in use, cap-evolve optimizes them on an external or generated benchmark, and the store re-exports them after human approval. Re-scored 3.50 → 3.90 and ranked UC2; the rest renumbered. Human approval step (circled H) added to the charts |
 | v3.2 | 2026-12-01 | Overlapping use-cases merged into the black-box case as defined in the owner's pitch deck (the authority): curated-skill delivery and measurement (with its migration and audit modules) and the trace-to-benchmark flywheel (now the generated-benchmark path) join it as **UC1 (4.05)**. **Five use-cases, UC1-UC5**: black-box enhancement, cost reduction, verified skills & MCP, sandboxed optimization, optimize where you run |
 | v3.3 | 2026-12-01 | "Optimize where you run" dropped: moca is a research prototype with no user base, so the case had no buyer. Its two ideas (one tested artifact from evaluation to production, rehearsal of irreversible actions) became UC1 options. UC1's name aligned with the pitch deck title. UC2 labelled a buyer-specific packaging of UC1. UC4 gaps for shell agents added. **Four use-cases, UC1-UC4** |
+| v3.4 | 2026-12-02 | References slides in both decks; detailed evidence notes; evidence and delivery wording aligned with the pitch deck. The human approval step is now drawn as a human icon (person bust) instead of a circled H |
