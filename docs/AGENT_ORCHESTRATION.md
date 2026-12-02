@@ -157,6 +157,26 @@ Four things are the host's own:
   mistaken for the agent's own judgement that it was finished. Already-sealed runs report
   `seal: agent` rather than raising `TestSealError`.
 
+### Any agent, over ACP
+
+`--agent` (or `cap-evolve run --agent-driver`) also accepts the ACP rows. `acp-opencode` runs
+OpenCode on any OpenAI-compatible model, `acp-claude` runs Claude through claude-agent-acp, and
+`acp-generic` runs any agent that speaks the Agent Client Protocol. These differ from a CLI row:
+
+- `--timeout` (or `$CAPEVOLVE_HOST_TIMEOUT`) becomes a graceful `session/cancel`, so the turn
+  still reports its stop reason and cost. A process kill 120 s later is only a backstop.
+- The briefing's backgrounding paragraph (`run_in_background`, at most 2 at once) appears only
+  for rows whose shell can background a command (`background_tasks: "true"`). Other agents are
+  told to finish every command in the foreground.
+- An agent that asks permission is confined to the run, the project, the skills it runs and the
+  interpreter. It is refused the sealed split, gold files and anything else, including the
+  benchmark's own answer files. That is cap-evolve's ACP policy; agents in unattended modes may
+  never ask, and then only core's guarantees apply.
+- Per-decision optimizer metering reads the host's ACP transcript (`usage_update` cost deltas).
+
+Measured on toy-calc (2026-12-01): `--agent-driver acp-opencode` with GLM-5.3 on RITS booked
+2 of 2 rounds, sealed the run itself, test 1.0, at $0, with no Anthropic component anywhere.
+
 `--prompt-only` renders the briefing and spends nothing (it lands at `$R/host/driver_prompt.md`,
 so a finished run carries a record of exactly what the host asked for). `--seal-only` seals a run
 a previous host left open.

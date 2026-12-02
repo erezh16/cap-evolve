@@ -805,7 +805,7 @@ file is safe to keep in `/tmp`, but never commit it. Real-agent tests read `CAPE
 | 5 | Agent-mode host, conductor and metering on ACP | ☑ |
 | 6 | CI and benchmark wiring for ACP optimizers | ☑ code + fork CI green; benchmark smoke not dispatched (user decision: no upstream push; the fork has no runner or secrets) |
 | 7 | Local comparison evidence (no default change) | ☑ |
-| 8 | Interactive pipeline portability (installer, router, docs) | ☐ |
+| 8 | Interactive pipeline portability (installer, router, docs) | ☑ |
 | 9 | Documentation, changelog, PR and review cycles | ☐ |
 
 Every stage follows this sequence:
